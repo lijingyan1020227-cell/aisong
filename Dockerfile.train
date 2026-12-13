@@ -1,0 +1,28 @@
+FROM pytorch/pytorch:2.4.1-cuda12.4-cudnn9-devel
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    NCCL_DEBUG=INFO
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libsndfile1 \
+    ffmpeg \
+    git \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY requirements-serve.txt requirements-train.txt /app/
+RUN pip install --no-cache-dir -r requirements-train.txt
+
+# Optional offline ETL tools (used ONLY if --use-demucs / --use-whisper are passed)
+ARG INSTALL_OFFLINE_ETL=false
+RUN if [ "$INSTALL_OFFLINE_ETL" = "true" ]; then \
+      pip install --no-cache-dir demucs>=4.0.1 faster-whisper>=1.0.3; \
+    fi
+
+COPY omnisonic /app/omnisonic
+COPY configs /app/configs
+COPY scripts /app/scripts
+
+ENTRYPOINT ["python", "scripts/run_pipeline_gcp.py"]

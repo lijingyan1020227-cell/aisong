@@ -1,0 +1,149 @@
+name: Train OmniSonic-1.2B on GCP Vertex AI (Multi-GPU FSDP)
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Pipeline stage to run"
+        type: choice
+        default: all
+        options:
+          - all
+          - harvest
+          - train_vae
+          - train_dit
+          - promote
+      config:
+        description: "Model config YAML"
+        type: choice
+        default: configs/flagship_1_2b.yaml
+        options:
+          - configs/flagship_1_2b.yaml
+          - configs/medium_350m.yaml
+          - configs/tiny_ci.yaml
+      gpu_type:
+        description: "Vertex AI GPU accelerator"
+        type: choice
+        default: NVIDIA_H100_80GB
+        options:
+          - NVIDIA_H100_80GB
+          - NVIDIA_A100_80GB
+          - NVIDIA_L4
+      gpu_count:
+        description: "Number of GPUs (1, 4, or 8)"
+        type: choice
+        default: "8"
+        options:
+          - "8"
+          - "4"
+          - "1"
+      use_spot:
+        description: "Use Spot VMs (much cheaper, auto-resumes from GCS)"
+        type: boolean
+        default: true
+      vae_steps:
+        description: "Stage 1 SnakeAudioVAE steps"
+        type: string
+        default: "120000"
+      dit_steps:
+        description: "Stage 2 OmniSonicFlowDiT steps"
+        type: string
+        default: "300000"
+      offline_demucs_whisper:
+        description: "Enable Demucs + Whisper for offline dataset preparation"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  submit-vertex-training:
+    runs-on: ubuntu-latest
+    env:
+      REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+      AR_REPO: omnisonic
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Setup gcloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build training container via Cloud Build
+        id: build
+        run: |
+          IMAGE="${REGION}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${AR_REPO}/train:${GITHUB_SHA::8}"
+          ETL_FLAG="${{ inputs.offline_demucs_whisper }}"
+          cat <<EOF > /tmp/cloudbuild-train.yaml
+          steps:
+            - name: 'gcr.io/cloud-builders/docker'
+              args: ['build', '-f', 'Dockerfile.train', '--build-arg', 'INSTALL_OFFLINE_ETL=${ETL_FLAG}', '-t', '${IMAGE}', '.']
+          images: ['${IMAGE}']
+          options:
+            machineType: 'E2_HIGHCPU_8'
+          EOF
+          gcloud builds submit --project "${{ vars.GCP_PROJECT_ID }}" --config=/tmp/cloudbuild-train.yaml .
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Submit Vertex AI Custom Training Job (Exact Machine/GPU Mapping)
+        run: |
+          GPU_TYPE="${{ inputs.gpu_type }}"
+          GPU_CNT="${{ inputs.gpu_count }}"
+
+          # Exact Vertex AI machine-type mapping to prevent invalid accelerator rejection
+          case "${GPU_TYPE}:${GPU_CNT}" in
+            NVIDIA_H100_80GB:8) MACHINE="a3-highgpu-8g" ;;
+            NVIDIA_H100_80GB:4) MACHINE="a3-highgpu-4g" ;;
+            NVIDIA_H100_80GB:1) MACHINE="a3-highgpu-1g" ;;
+            NVIDIA_A100_80GB:8) MACHINE="a2-ultragpu-8g" ;;
+            NVIDIA_A100_80GB:4) MACHINE="a2-ultragpu-4g" ;;
+            NVIDIA_A100_80GB:1) MACHINE="a2-ultragpu-1g" ;;
+            NVIDIA_L4:8)        MACHINE="g2-standard-96" ;;
+            NVIDIA_L4:4)        MACHINE="g2-standard-48" ;;
+            NVIDIA_L4:1)        MACHINE="g2-standard-12" ;;
+            *) echo "Unsupported GPU_TYPE:GPU_CNT combination ${GPU_TYPE}:${GPU_CNT}"; exit 1 ;;
+          esac
+
+          JOB_NAME="omnisonic-${{ inputs.stage }}-${GITHUB_RUN_NUMBER}"
+          cat <<EOF > /tmp/vertex-job.yaml
+          workerPoolSpecs:
+            - machineSpec:
+                machineType: "${MACHINE}"
+                acceleratorType: "${GPU_TYPE}"
+                acceleratorCount: ${GPU_CNT}
+              replicaCount: 1
+              containerSpec:
+                imageUri: "${{ steps.build.outputs.image }}"
+                args:
+                  - "--stage=${{ inputs.stage }}"
+                  - "--config=${{ inputs.config }}"
+                  - "--gcs-bucket=${{ vars.GCP_BUCKET }}"
+                  - "--vae-steps=${{ inputs.vae_steps }}"
+                  - "--dit-steps=${{ inputs.dit_steps }}"
+          EOF
+          if [[ "${{ inputs.offline_demucs_whisper }}" == "true" ]]; then
+            cat <<EOF >> /tmp/vertex-job.yaml
+                  - "--use-demucs"
+                  - "--use-whisper"
+          EOF
+          fi
+          if [[ "${{ inputs.use_spot }}" == "true" ]]; then
+            cat <<EOF >> /tmp/vertex-job.yaml
+          scheduling:
+            strategy: SPOT
+          EOF
+          fi
+
+          gcloud ai custom-jobs create \
+            --project "${{ vars.GCP_PROJECT_ID }}" \
+            --region "${REGION}" \
+            --display-name="${JOB_NAME}" \
+            --config=/tmp/vertex-job.yaml

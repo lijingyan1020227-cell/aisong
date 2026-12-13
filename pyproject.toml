@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=69.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "omnisonic"
+version = "0.1.0"
+description = "OmniSonic-1.2B: 100% from-scratch stereo music, multilingual vocal, SFX, and multi-instrument Rectified Flow AI"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.4.0",
+    "torchaudio>=2.4.0",
+    "safetensors>=0.4.4",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "pyyaml>=6.0",
+    "numpy>=1.26.0",
+    "pypinyin>=0.51.0",
+    "google-cloud-storage>=2.18.0",
+    "soundfile>=0.12.1",
+]
+
+[project.optional-dependencies]
+train = [
+    "webdataset>=0.2.100",
+    "datasets>=3.0.0",
+    "librosa>=0.10.2",
+    "scipy>=1.13.0",
+    "httpx>=0.27.0",
+    "tqdm>=4.66.0",
+    "pytest>=8.3.0",
+]
+offline-etl = [
+    "demucs>=4.0.1",
+    "faster-whisper>=1.0.3",
+]
+
+[project.scripts]
+omnisonic-song = "omnisonic.cli.song_cli:main"
+
+[tool.setuptools.packages.find]
+include = ["omnisonic*"]

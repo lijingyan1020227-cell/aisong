@@ -1,0 +1,59 @@
+"""Unit tests for natural-language prompt parser and FastAPI /v1/generate RIFF WAV output."""
+
+from __future__ import annotations
+
+import io
+import os
+import wave
+
+from fastapi.testclient import TestClient
+
+from omnisonic.conditioners_utils.prompt_parser import parse_one_line_prompt
+
+
+def test_parse_one_line_prompt_zh() -> None:
+    spec = parse_one_line_prompt(
+        "中日雙語燃系女聲搖滾，前奏雷雨和拔刀音效，電吉他配古箏與大提琴，副歌爆發",
+        duration_sec=60.0,
+    )
+    assert spec.language == "mixed"
+    assert spec.vocal_style != "none"
+    assert {"electric_guitar", "guzheng", "cello"}.issubset(set(spec.instruments))
+    sfx_names = {e.sfx_name for e in spec.sfx_events}
+    assert "heavy_storm" in sfx_names
+    assert "thunder" in sfx_names
+    assert "sword_unsheathe" in sfx_names
+
+
+def test_fastapi_generate_smoke(monkeypatch) -> None:
+    monkeypatch.setenv("OMNISONIC_CONFIG", "configs/tiny_ci.yaml")
+    monkeypatch.setenv("ALLOW_UNTRAINED_SMOKE", "1")
+    import omnisonic.serve.app as serve_app
+
+    serve_app._ENGINE = None
+    client = TestClient(serve_app.app)
+
+    h = client.get("/health")
+    assert h.status_code == 200
+    assert h.json()["allow_untrained_smoke"] is True
+
+    resp = client.post(
+        "/v1/generate",
+        json={
+            "prompt": "空靈吟唱搭配鋼琴與雨聲",
+            "duration": 4.0,
+            "steps": 2,
+            "cfg_scale": 2.0,
+            "seed": 123,
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("audio/wav")
+    assert resp.content[:4] == b"RIFF"
+    assert resp.content[8:12] == b"WAVE"
+
+    with wave.open(io.BytesIO(resp.content), "rb") as wf:
+        assert wf.getnchannels() == 2
+        assert wf.getsampwidth() == 2
+        assert wf.getframerate() == 44100
+        assert wf.getnframes() > 44100 * 3

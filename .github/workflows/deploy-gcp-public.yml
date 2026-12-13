@@ -1,0 +1,208 @@
+name: Deploy OmniSonic Public HTTPS API to Cloud Run GPU
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  test-first:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "requirements-*.txt"
+      - name: Install CPU PyTorch & test deps
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.4.1 torchaudio==2.4.1
+          pip install safetensors fastapi uvicorn pyyaml numpy pypinyin google-cloud-storage soundfile pytest httpx
+      - name: Run pytest
+        run: python -m pytest -v tests/
+
+  awaiting-gcp-secrets:
+    needs: test-first
+    if: ${{ vars.GCP_PROJECT_ID == '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Print GCP bootstrap instructions
+        run: |
+          {
+            echo "### GitHub CI 測試已全部通過，尚未偵測到 GCP_PROJECT_ID 變數"
+            echo "請開啟瀏覽器 Google Cloud Shell 執行以下指令完成一次授權，再貼入 GitHub Variables/Secrets 並重跑本 Workflow："
+            echo '```bash'
+            echo "git clone https://github.com/lijingyan1020227-cell/aisong.git"
+            echo "cd aisong"
+            echo "bash scripts/gcp_bootstrap.sh <你的GCP_PROJECT_ID> lijingyan1020227-cell/aisong us-central1"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-cloud-run:
+    needs: test-first
+    if: ${{ vars.GCP_PROJECT_ID != '' }}
+    runs-on: ubuntu-latest
+    env:
+      REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+      AR_REPO: omnisonic
+      SERVICE_NAME: omnisonic-api
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (WIF or SA Key)
+        id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Setup gcloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build serve container via Cloud Build
+        id: build
+        run: |
+          IMAGE="${REGION}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${AR_REPO}/serve:${GITHUB_SHA::8}"
+          cat <<EOF > /tmp/cloudbuild-serve.yaml
+          steps:
+            - name: 'gcr.io/cloud-builders/docker'
+              args: ['build', '-f', 'Dockerfile.serve', '-t', '${IMAGE}', '.']
+          images: ['${IMAGE}']
+          options:
+            machineType: 'E2_HIGHCPU_8'
+          EOF
+          gcloud builds submit --project "${{ vars.GCP_PROJECT_ID }}" --config=/tmp/cloudbuild-serve.yaml .
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy to Cloud Run GPU (NVIDIA L4, Scale-to-Zero, Public HTTPS)
+        run: |
+          gcloud beta run deploy "${SERVICE_NAME}" \
+            --project "${{ vars.GCP_PROJECT_ID }}" \
+            --region "${REGION}" \
+            --image "${{ steps.build.outputs.image }}" \
+            --platform managed \
+            --execution-environment gen2 \
+            --gpu 1 \
+            --gpu-type nvidia-l4 \
+            --no-gpu-zonal-redundancy \
+            --cpu 8 \
+            --memory 32Gi \
+            --no-cpu-throttling \
+            --min-instances 0 \
+            --max-instances 3 \
+            --timeout 600 \
+            --allow-unauthenticated \
+            --add-volume=name=gcs-store,type=cloud-storage,bucket="${{ vars.GCP_BUCKET }}" \
+            --add-volume-mount=volume=gcs-store,mount-path=/mnt/gcs \
+            --set-env-vars="OMNISONIC_CONFIG=configs/flagship_1_2b.yaml,OMNISONIC_CKPT_DIR=/mnt/gcs/production,OMNISONIC_BUCKET=${{ vars.GCP_BUCKET }}"
+
+          URL="$(gcloud run services describe "${SERVICE_NAME}" --project "${{ vars.GCP_PROJECT_ID }}" --region "${REGION}" --format='value(status.url)')"
+          curl -fsSL "${URL}/health"
+          {
+            echo "### OmniSonic-1.2B Public Endpoint Deployed"
+            echo "- Public URL: \`${URL}\`"
+            echo "- Windows One-Liner:"
+            echo '```powershell'
+            echo ".\song \"中日雙語燃系女聲搖滾，前奏雷雨與拔刀音效，電吉他配古箏與大提琴\" -Endpoint \"${URL}\" -Out song.wav"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  launch-8x-h100-spot-training:
+    needs: test-first
+    if: ${{ vars.GCP_PROJECT_ID != '' }}
+    runs-on: ubuntu-latest
+    env:
+      REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+      AR_REPO: omnisonic
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (WIF or SA Key)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Setup gcloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Check existing trained weights or active Vertex AI job
+        id: check
+        run: |
+          if gcloud storage ls "gs://${{ vars.GCP_BUCKET }}/production/flow_dit_ema.safetensors" >/dev/null 2>&1; then
+            echo "should_train=false" >> "$GITHUB_OUTPUT"
+            echo "reason=production_weights_exist" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ACTIVE_JOB="$(gcloud ai custom-jobs list \
+            --project "${{ vars.GCP_PROJECT_ID }}" \
+            --region "${REGION}" \
+            --filter="displayName:omnisonic* AND (state=JOB_STATE_QUEUED OR state=JOB_STATE_PENDING OR state=JOB_STATE_RUNNING)" \
+            --format="value(name)" | head -n 1 || true)"
+          if [[ -n "${ACTIVE_JOB}" ]]; then
+            echo "should_train=false" >> "$GITHUB_OUTPUT"
+            echo "reason=active_job_${ACTIVE_JOB}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "should_train=true" >> "$GITHUB_OUTPUT"
+          echo "reason=launch_new_8x_h100_spot" >> "$GITHUB_OUTPUT"
+
+      - name: Build training container & submit 8x H100 Spot Vertex AI job
+        if: steps.check.outputs.should_train == 'true'
+        run: |
+          IMAGE="${REGION}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${AR_REPO}/train:${GITHUB_SHA::8}"
+          cat <<EOF > /tmp/cloudbuild-train.yaml
+          steps:
+            - name: 'gcr.io/cloud-builders/docker'
+              args: ['build', '-f', 'Dockerfile.train', '--build-arg', 'INSTALL_OFFLINE_ETL=true', '-t', '${IMAGE}', '.']
+          images: ['${IMAGE}']
+          options:
+            machineType: 'E2_HIGHCPU_8'
+          EOF
+          gcloud builds submit --project "${{ vars.GCP_PROJECT_ID }}" --config=/tmp/cloudbuild-train.yaml .
+
+          JOB_NAME="omnisonic-all-auto-${GITHUB_RUN_NUMBER}"
+          cat <<EOF > /tmp/vertex-job.yaml
+          workerPoolSpecs:
+            - machineSpec:
+                machineType: "a3-highgpu-8g"
+                acceleratorType: "NVIDIA_H100_80GB"
+                acceleratorCount: 8
+              replicaCount: 1
+              containerSpec:
+                imageUri: "${IMAGE}"
+                args:
+                  - "--stage=all"
+                  - "--config=configs/flagship_1_2b.yaml"
+                  - "--gcs-bucket=${{ vars.GCP_BUCKET }}"
+                  - "--vae-steps=120000"
+                  - "--dit-steps=300000"
+                  - "--use-demucs"
+                  - "--use-whisper"
+          scheduling:
+            strategy: SPOT
+          EOF
+
+          JOB_OUT="$(gcloud ai custom-jobs create \
+            --project "${{ vars.GCP_PROJECT_ID }}" \
+            --region "${REGION}" \
+            --display-name="${JOB_NAME}" \
+            --config=/tmp/vertex-job.yaml)"
+          {
+            echo "### 8x H100 Spot Vertex AI Training Submitted"
+            echo '```'
+            echo "${JOB_OUT}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report training skip reason
+        if: steps.check.outputs.should_train != 'true'
+        run: |
+          echo "Skipped auto-training launch (${{ steps.check.outputs.reason }})" >> "$GITHUB_STEP_SUMMARY"

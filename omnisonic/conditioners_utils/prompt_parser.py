@@ -1,0 +1,298 @@
+"""One-line natural language prompt parser for OmniSonic."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from omnisonic.conditioners_utils.taxonomy import (
+    INSTRUMENT_ALIASES,
+    INSTRUMENT_TO_ID,
+    LANG_TO_ID,
+    SFX_ALIASES,
+    SFX_TO_ID,
+    VOCAL_STYLE_ALIASES,
+    VOCAL_STYLE_TO_ID,
+)
+
+
+@dataclass
+class TimelineSFXEvent:
+    sfx_name: str
+    sfx_id: int
+    start_sec: float
+    end_sec: float
+    gain: float = 0.85
+    pan: float = 0.0  # -1.0 (left) to +1.0 (right)
+
+
+@dataclass
+class ParsedSongSpec:
+    raw_prompt: str
+    duration_sec: float
+    bpm: float
+    language: str
+    language_id: int
+    vocal_style: str
+    vocal_style_id: int
+    instruments: list[str] = field(default_factory=list)
+    instrument_ids: list[int] = field(default_factory=list)
+    sfx_events: list[TimelineSFXEvent] = field(default_factory=list)
+    lyrics: str = ""
+
+
+_BPM_RE = re.compile(r"(\d{2,3})\s*bpm", re.IGNORECASE)
+_QUOTE_LYRIC_RE = re.compile(r"(?:歌詞|lyrics)\s*[:：]\s*(.+)$|「([^」]+)」", re.IGNORECASE)
+_TIME_SPEC_RE = re.compile(
+    r"^(?:(\d+):(\d{1,2})|(\d+(?:\.\d+)?))(?:-(?:(\d+):(\d{1,2})|(\d+(?:\.\d+)?)))?:([A-Za-z0-9_\u4e00-\u9fff\u3040-\u30ff ]+?)(?:@pan=([+-]?\d+(?:\.\d+)?))?$"
+)
+
+
+def _parse_sec(m_str: str | None, s_str: str | None, f_str: str | None) -> float:
+    if f_str is not None:
+        return float(f_str)
+    return int(m_str or 0) * 60.0 + int(s_str or 0)
+
+
+def _resolve_sfx_names(label: str) -> list[str]:
+    clean = label.strip().lower().replace(" ", "_")
+    if clean in SFX_TO_ID and clean != "none":
+        return [clean]
+    for alias, mapped in SFX_ALIASES.items():
+        if alias.lower() in label.lower():
+            return mapped
+    return []
+
+
+def _infer_bpm(prompt_lower: str) -> float:
+    m = _BPM_RE.search(prompt_lower)
+    if m:
+        return float(max(45, min(210, int(m.group(1)))))
+    if any(k in prompt_lower for k in ("dnb", "drum and bass", "碎拍")):
+        return 172.0
+    if any(k in prompt_lower for k in ("搖滾", "rock", "燃", "metal", "金屬", "anime", "動漫")):
+        return 142.0
+    if any(k in prompt_lower for k in ("edm", "電音", "techno", "house", "舞曲", "drop")):
+        return 128.0
+    if any(k in prompt_lower for k in ("hip hop", "hiphop", "trap", "饒舌", "說唱")):
+        return 94.0
+    if any(k in prompt_lower for k in ("抒情", "ballad", "慢歌", "民謠", "ambient", "環境")):
+        return 76.0
+    return 118.0
+
+
+def _infer_language_and_vocal(
+    prompt: str,
+    explicit_lang: str | None,
+    explicit_vocal: str | None,
+    explicit_lyrics: str | None,
+) -> tuple[str, str]:
+    p_low = prompt.lower()
+
+    # Instrumental override
+    if explicit_lang == "instrumental" or any(
+        k in p_low for k in ("純音樂", "無人聲", "instrumental", "no vocal", "bgm")
+    ):
+        return "instrumental", "none"
+
+    # Explicit vocal style
+    vocal = "none"
+    if explicit_vocal:
+        v_key = explicit_vocal.strip().lower()
+        if v_key in VOCAL_STYLE_TO_ID:
+            vocal = v_key
+        elif explicit_vocal.strip() in VOCAL_STYLE_ALIASES:
+            vocal = VOCAL_STYLE_ALIASES[explicit_vocal.strip()]
+    else:
+        for alias in sorted(VOCAL_STYLE_ALIASES.keys(), key=len, reverse=True):
+            if alias.lower() in p_low:
+                vocal = VOCAL_STYLE_ALIASES[alias]
+                break
+
+    # Language detection
+    if explicit_lang and explicit_lang in LANG_TO_ID:
+        lang = explicit_lang
+    else:
+        has_zh = any(k in p_low for k in ("中文", "國語", "華語", "mandarin", "chinese"))
+        has_ja = any(k in p_low for k in ("日文", "日語", "日系", "動漫", "japanese", "anime"))
+        has_en = any(k in p_low for k in ("英文", "英語", "english"))
+        has_voc = any(k in p_low for k in ("吟唱", "無詞", "哼唱", "vocalise", "chant"))
+
+        if has_voc:
+            lang = "vocalise"
+        elif (has_zh and has_ja) or (has_zh and has_en) or (has_ja and has_en) or "混唱" in p_low or "雙語" in p_low:
+            lang = "mixed"
+        elif has_ja or re.search(r"[\u3040-\u30ff]", prompt):
+            lang = "ja"
+        elif has_zh:
+            lang = "zh"
+        elif has_en:
+            lang = "en"
+        elif explicit_lyrics:
+            if re.search(r"[\u3040-\u30ff]", explicit_lyrics):
+                lang = "ja"
+            elif re.search(r"[\u4e00-\u9fff]", explicit_lyrics):
+                lang = "zh"
+            else:
+                lang = "en"
+        else:
+            lang = "vocalise" if vocal.startswith("vocalise_") else "zh"
+
+    if vocal == "none" and lang != "instrumental":
+        if lang == "vocalise":
+            vocal = "vocalise_angelic_ah"
+        elif lang == "ja":
+            vocal = "female_anime_rock" if "燃" in p_low or "搖滾" in p_low else "female_pop"
+        elif "男" in p_low or "male" in p_low:
+            vocal = "male_rock_raspy" if ("搖滾" in p_low or "rock" in p_low) else "male_pop"
+        else:
+            vocal = "female_rock_belting" if ("燃" in p_low or "搖滾" in p_low) else "female_pop"
+
+    return lang, vocal
+
+
+def parse_one_line_prompt(
+    prompt: str,
+    duration_sec: float = 45.0,
+    explicit_lyrics: str | None = None,
+    explicit_lang: str | None = None,
+    explicit_inst: list[str] | None = None,
+    explicit_sfx: list[str] | None = None,
+    explicit_vocal: str | None = None,
+    explicit_bpm: float | None = None,
+) -> ParsedSongSpec:
+    p_low = prompt.lower()
+    dur = float(max(4.0, min(180.0, duration_sec)))
+    bpm = float(explicit_bpm) if explicit_bpm else _infer_bpm(p_low)
+    lang, vocal = _infer_language_and_vocal(prompt, explicit_lang, explicit_vocal, explicit_lyrics)
+
+    # Instruments
+    inst_set: list[str] = []
+    if explicit_inst:
+        for item in explicit_inst:
+            key = item.strip().lower()
+            if key in INSTRUMENT_TO_ID and key != "none":
+                if key not in inst_set:
+                    inst_set.append(key)
+            elif item.strip() in INSTRUMENT_ALIASES:
+                for mapped in INSTRUMENT_ALIASES[item.strip()]:
+                    if mapped not in inst_set:
+                        inst_set.append(mapped)
+    else:
+        for alias in sorted(INSTRUMENT_ALIASES.keys(), key=len, reverse=True):
+            if alias.lower() in p_low:
+                for mapped in INSTRUMENT_ALIASES[alias]:
+                    if mapped not in inst_set:
+                        inst_set.append(mapped)
+
+    if not inst_set:
+        if any(k in p_low for k in ("搖滾", "rock", "燃", "anime")):
+            inst_set = ["electric_guitar", "bass_guitar", "rock_drums", "piano"]
+        elif any(k in p_low for k in ("古風", "中國風", "武俠", "國風")):
+            inst_set = ["guzheng", "erhu", "dizi", "taiko"]
+        elif any(k in p_low for k in ("電音", "edm", "cyber", "賽博")):
+            inst_set = ["synth_lead", "synth_pad", "synth_bass_808", "edm_four_on_floor"]
+        elif any(k in p_low for k in ("史詩", "交響", "epic", "orchestra")):
+            inst_set = ["string_ensemble", "brass_section", "timpani", "choir_pad"]
+        else:
+            inst_set = ["piano", "acoustic_guitar", "cello", "acoustic_drums"]
+
+    inst_ids = [INSTRUMENT_TO_ID[i] for i in inst_set if i in INSTRUMENT_TO_ID]
+
+    # SFX Events (explicit syntax first, then prose timeline inference)
+    sfx_events: list[TimelineSFXEvent] = []
+    if explicit_sfx:
+        for idx, spec in enumerate(explicit_sfx):
+            m = _TIME_SPEC_RE.match(spec.strip())
+            if m:
+                start = _parse_sec(m.group(1), m.group(2), m.group(3))
+                if m.group(4) or m.group(6):
+                    end = _parse_sec(m.group(4), m.group(5), m.group(6))
+                else:
+                    end = min(dur, start + 3.0)
+                pan = float(m.group(8)) if m.group(8) else (0.0 if idx % 2 == 0 else 0.25)
+                for sfx_name in _resolve_sfx_names(m.group(7)):
+                    sfx_events.append(
+                        TimelineSFXEvent(
+                            sfx_name=sfx_name,
+                            sfx_id=SFX_TO_ID[sfx_name],
+                            start_sec=max(0.0, min(dur - 0.2, start)),
+                            end_sec=max(min(dur, start + 0.5), min(dur, end)),
+                            pan=max(-1.0, min(1.0, pan)),
+                        )
+                    )
+            else:
+                for sfx_name in _resolve_sfx_names(spec):
+                    t0 = min(dur * 0.1 * idx, dur - 2.0)
+                    sfx_events.append(
+                        TimelineSFXEvent(
+                            sfx_name=sfx_name,
+                            sfx_id=SFX_TO_ID[sfx_name],
+                            start_sec=max(0.0, t0),
+                            end_sec=min(dur, t0 + 3.5),
+                        )
+                    )
+
+    # Prose SFX scanning
+    prose_matches: list[str] = []
+    for alias in sorted(SFX_ALIASES.keys(), key=len, reverse=True):
+        if alias.lower() in p_low:
+            for sfx_name in SFX_ALIASES[alias]:
+                if sfx_name not in prose_matches and all(e.sfx_name != sfx_name for e in sfx_events):
+                    prose_matches.append(sfx_name)
+
+    if prose_matches:
+        has_intro_cue = any(k in p_low for k in ("前奏", "開頭", "intro", "opening"))
+        has_mid_cue = any(k in p_low for k in ("中段", "間奏", "副歌", "爆發", "drop", "chorus"))
+        has_outro_cue = any(k in p_low for k in ("結尾", "尾奏", "outro", "ending"))
+        for idx, sfx_name in enumerate(prose_matches):
+            if has_outro_cue and idx == len(prose_matches) - 1 and len(prose_matches) > 1:
+                t0, t1 = max(0.0, dur * 0.84), dur
+            elif has_mid_cue and idx > 0:
+                t0, t1 = dur * 0.32, min(dur, dur * 0.32 + 3.0)
+            elif has_intro_cue or idx == 0:
+                t0, t1 = min(1.0 * idx, dur * 0.1), min(dur, max(4.0, dur * 0.18))
+            else:
+                t0 = min(dur * (0.2 + 0.25 * idx), dur - 2.5)
+                t1 = min(dur, t0 + 3.5)
+            pan = -0.25 if idx % 2 == 0 else 0.25
+            sfx_events.append(
+                TimelineSFXEvent(
+                    sfx_name=sfx_name,
+                    sfx_id=SFX_TO_ID[sfx_name],
+                    start_sec=round(t0, 2),
+                    end_sec=round(t1, 2),
+                    pan=pan,
+                )
+            )
+
+    # Lyrics extraction / expressive vocalise fallback
+    lyrics = explicit_lyrics or ""
+    if not lyrics:
+        qm = _QUOTE_LYRIC_RE.search(prompt)
+        if qm:
+            lyrics = (qm.group(1) or qm.group(2) or "").strip()
+
+    if not lyrics and lang != "instrumental":
+        if lang == "vocalise":
+            lyrics = "[Intro] <vocalise:mm> <breath> [Verse] <vocalise:ah> <vibrato> [Chorus] <vocalise:oh> <belt> [Outro] <vocalise:ah> <whisper>"
+        elif lang == "ja":
+            lyrics = "[Intro] <breath> [Verse] <vocalise:ah> [Chorus] <vocalise:oh> <belt> [Outro] <vocalise:mm>"
+        elif lang == "mixed":
+            lyrics = "[Intro] <breath> [Verse] <zh> <vocalise:ah> [Chorus] <ja> <vocalise:oh> <belt> [Outro] <vocalise:mm>"
+        else:
+            lyrics = "[Intro] <breath> [Verse] <vocalise:ah> [Chorus] <vocalise:la> <belt> [Outro] <vocalise:mm>"
+
+    return ParsedSongSpec(
+        raw_prompt=prompt,
+        duration_sec=dur,
+        bpm=bpm,
+        language=lang,
+        language_id=LANG_TO_ID[lang],
+        vocal_style=vocal,
+        vocal_style_id=VOCAL_STYLE_TO_ID.get(vocal, 0),
+        instruments=inst_set,
+        instrument_ids=inst_ids,
+        sfx_events=sfx_events,
+        lyrics=lyrics,
+    )

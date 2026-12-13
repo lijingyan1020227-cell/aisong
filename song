@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -lt 1 || "$1" == "-h" || "$1" == "--help" ]]; then
+  echo "Usage: ./song \"<prompt>\" [-o out.wav] [--duration 45] [--endpoint URL]"
+  exit 0
+fi
+
+PROMPT="$1"
+shift
+OUT="song.wav"
+DURATION="45"
+STEPS="24"
+CFG="5.0"
+ENDPOINT="${OMNISONIC_URL:-}"
+if [[ -z "$ENDPOINT" && -f ".omnisonic_url" ]]; then
+  ENDPOINT="$(cat .omnisonic_url)"
+fi
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o|--out) OUT="$2"; shift 2 ;;
+    --duration) DURATION="$2"; shift 2 ;;
+    --steps) STEPS="$2"; shift 2 ;;
+    --cfg) CFG="$2"; shift 2 ;;
+    --endpoint) ENDPOINT="$2"; shift 2 ;;
+    *) echo "Unknown option: $1"; exit 1 ;;
+  esac
+done
+
+if [[ -z "$ENDPOINT" ]]; then
+  echo "Error: set OMNISONIC_URL, .omnisonic_url, or pass --endpoint" >&2
+  exit 1
+fi
+ENDPOINT="${ENDPOINT%/}"
+ESC_PROMPT="${PROMPT//\\/\\\\}"
+ESC_PROMPT="${ESC_PROMPT//\"/\\\"}"
+
+curl -fsSL -X POST "$ENDPOINT/v1/generate" \
+  -H "Content-Type: application/json; charset=utf-8" \
+  -d "{\"prompt\":\"$ESC_PROMPT\",\"duration\":$DURATION,\"steps\":$STEPS,\"cfg_scale\":$CFG}" \
+  -o "$OUT"
+echo "Saved -> $OUT"

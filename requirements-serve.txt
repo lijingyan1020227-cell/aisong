@@ -1,0 +1,10 @@
+torch>=2.4.0
+torchaudio>=2.4.0
+safetensors>=0.4.4
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+pyyaml>=6.0
+numpy>=1.26.0
+pypinyin>=0.51.0
+google-cloud-storage>=2.18.0
+soundfile>=0.12.1

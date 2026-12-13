@@ -1,0 +1,31 @@
+# Python / Build
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+
+# Data, Checkpoints & Audio Outputs
+data_cache/
+raw_audio/
+shards/
+checkpoints/
+outputs/
+*.wav
+*.flac
+*.mp3
+*.ogg
+*.safetensors
+*.pt
+*.ckpt
+*.tar
+
+# Environment & Local State
+.env
+.omnisonic_url
+.DS_Store
+Thumbs.db
