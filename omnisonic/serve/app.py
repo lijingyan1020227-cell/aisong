@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import random
 import threading
+import time
 import wave
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,7 @@ from typing import Any
 import numpy as np
 import torch
 from fastapi import FastAPI, HTTPException, Response
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 from safetensors.torch import load_file as safetensors_load
 
@@ -25,10 +28,14 @@ from omnisonic.conditioners_utils.taxonomy import (
     LANG_TO_ID,
 )
 from omnisonic.config import OmniSonicConfig
+from omnisonic.models.composer_gpt import ComposerGPT
 from omnisonic.models.conditioners import OmniSonicConditioner
 from omnisonic.models.flow_dit import OmniSonicFlowDiT
 from omnisonic.models.sampler import sample_rectified_flow, spec_to_condition_tensors
 from omnisonic.models.vae import SnakeAudioVAE
+from omnisonic.studio.mastering import render_full_studio_song
+from omnisonic.studio.sf2_renderer import find_fluidsynth_and_soundfont
+from omnisonic.studio.vocal_engine import OmniVocalDDSP
 
 
 class GenerateRequest(BaseModel):
@@ -43,6 +50,7 @@ class GenerateRequest(BaseModel):
     steps: int = Field(default=24, ge=2, le=64)
     cfg_scale: float = Field(default=5.0, ge=1.0, le=12.0)
     seed: int | None = None
+    mode: str = Field(default="studio", pattern="^(studio|raw_dit)$")
 
 
 def _stereo_tensor_to_wav_bytes(wav: torch.Tensor, sample_rate: int) -> bytes:
@@ -77,9 +85,17 @@ class _ModelEngine:
         self.vae: SnakeAudioVAE | None = None
         self.conditioner: OmniSonicConditioner | None = None
         self.dit: OmniSonicFlowDiT | None = None
+        self.composer: ComposerGPT | None = None
+        self.vocal_ddsp: OmniVocalDDSP | None = None
         self.weights_loaded = False
+        self.raw_dit_loaded = False
+        self.composer_loaded = False
+        self.vocal_ddsp_loaded = False
+        self.sf2_loaded = False
         self._vae_mtime = 0
         self._dit_mtime = 0
+        self._comp_mtime = 0
+        self._voc_mtime = 0
         self.load_or_init()
 
     def _maybe_pull_from_gcs(self) -> None:
@@ -126,19 +142,52 @@ class _ModelEngine:
             self.vae = vae.to(self.device).eval()
             self.conditioner = cond.to(device=self.device, dtype=self.dtype).eval()
             self.dit = dit.to(device=self.device, dtype=self.dtype).eval()
-            self.weights_loaded = loaded
+            self.raw_dit_loaded = loaded
+
+            composer = ComposerGPT()
+            vocal_ddsp = OmniVocalDDSP()
+            comp_path = self.ckpt_dir / "composer_gpt.safetensors"
+            voc_path = self.ckpt_dir / "vocal_ddsp.safetensors"
+            comp_ok = False
+            voc_ok = False
+            if comp_path.exists():
+                composer.load_state_dict(safetensors_load(str(comp_path)), strict=False)
+                comp_ok = True
+            if voc_path.exists():
+                vocal_ddsp.load_state_dict(safetensors_load(str(voc_path)), strict=False)
+                voc_ok = True
+
+            self.composer = composer.to(self.device).eval()
+            self.vocal_ddsp = vocal_ddsp.to(self.device).eval()
+            self.composer_loaded = comp_ok
+            self.vocal_ddsp_loaded = voc_ok
+            fs_exe, sf_path = find_fluidsynth_and_soundfont()
+            self.sf2_loaded = (fs_exe is not None) and (sf_path is not None)
+
+            self.weights_loaded = loaded or (comp_ok and voc_ok)
             self._vae_mtime = vae_path.stat().st_mtime_ns if vae_path.exists() else 0
             self._dit_mtime = dit_path.stat().st_mtime_ns if dit_path.exists() else 0
-            return {"weights_loaded": loaded, "device": str(self.device)}
+            self._comp_mtime = comp_path.stat().st_mtime_ns if comp_path.exists() else 0
+            self._voc_mtime = voc_path.stat().st_mtime_ns if voc_path.exists() else 0
+            return {
+                "weights_loaded": self.weights_loaded,
+                "composer_loaded": comp_ok,
+                "vocal_ddsp_loaded": voc_ok,
+                "sf2_loaded": self.sf2_loaded,
+                "raw_dit_loaded": loaded,
+                "device": str(self.device),
+            }
 
     def maybe_hot_reload(self) -> None:
         vae_path = self.ckpt_dir / "vae.safetensors"
         dit_path = self.ckpt_dir / "flow_dit_ema.safetensors"
-        if not (vae_path.exists() and dit_path.exists()):
-            return
-        vm = vae_path.stat().st_mtime_ns
-        dm = dit_path.stat().st_mtime_ns
-        if vm != self._vae_mtime or dm != self._dit_mtime:
+        comp_path = self.ckpt_dir / "composer_gpt.safetensors"
+        voc_path = self.ckpt_dir / "vocal_ddsp.safetensors"
+        vm = vae_path.stat().st_mtime_ns if vae_path.exists() else 0
+        dm = dit_path.stat().st_mtime_ns if dit_path.exists() else 0
+        cm = comp_path.stat().st_mtime_ns if comp_path.exists() else 0
+        vom = voc_path.stat().st_mtime_ns if voc_path.exists() else 0
+        if vm != self._vae_mtime or dm != self._dit_mtime or cm != self._comp_mtime or vom != self._voc_mtime:
             self.load_or_init()
 
 
@@ -155,7 +204,42 @@ def get_engine() -> _ModelEngine:
     return _ENGINE
 
 
-app = FastAPI(title="OmniSonic-1.2B Public Music API", version="0.1.0")
+app = FastAPI(title="OmniSonic Studio v2 Public Music API", version="0.2.0")
+
+_STATIC_HTML = Path(__file__).resolve().parent / "static" / "index.html"
+_OUTPUTS_DIR = Path("outputs")
+
+
+@app.get("/", response_class=HTMLResponse)
+def web_studio_ui() -> HTMLResponse:
+    if not _STATIC_HTML.exists():
+        raise HTTPException(status_code=404, detail="Web Studio UI missing")
+    return HTMLResponse(content=_STATIC_HTML.read_text(encoding="utf-8"))
+
+
+@app.get("/v1/history")
+def list_history() -> list[dict[str, Any]]:
+    if not _OUTPUTS_DIR.exists():
+        return []
+    items: list[dict[str, Any]] = []
+    for jp in sorted(_OUTPUTS_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:30]:
+        try:
+            meta = json.loads(jp.read_text(encoding="utf-8"))
+            if (_OUTPUTS_DIR / meta.get("filename", "")).exists():
+                items.append(meta)
+        except Exception:
+            continue
+    return items
+
+
+@app.get("/v1/outputs/{filename}")
+def download_output(filename: str) -> FileResponse:
+    if Path(filename).name != filename or not filename.endswith(".wav"):
+        raise HTTPException(status_code=400, detail="Invalid audio filename")
+    fpath = _OUTPUTS_DIR / filename
+    if not fpath.exists():
+        raise HTTPException(status_code=404, detail="Track not found")
+    return FileResponse(path=fpath, media_type="audio/wav", filename=filename)
 
 
 @app.get("/health")
@@ -165,8 +249,13 @@ def health() -> dict[str, Any]:
     est = eng.cfg.parameter_count_estimate()
     return {
         "status": "ready" if eng.weights_loaded else "waiting_for_trained_weights",
+        "engine": "OmniSonic-Studio-v2 (ComposerGPT + Lossless-SF2 + OmniVocalDDSP)",
         "model": eng.cfg.model_name,
         "weights_loaded": eng.weights_loaded,
+        "composer_loaded": eng.composer_loaded,
+        "vocal_ddsp_loaded": eng.vocal_ddsp_loaded,
+        "sf2_loaded": eng.sf2_loaded,
+        "raw_dit_loaded": eng.raw_dit_loaded,
         "device": str(eng.device),
         "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
         "param_count_stage2_est": est["stage2_total_est"],
@@ -215,38 +304,83 @@ def generate(req: GenerateRequest, smoke: bool = False) -> Response:
         explicit_bpm=req.bpm,
     )
     seed = req.seed if req.seed is not None else random.randint(1, 2**31 - 1)
-    num_frames = eng.cfg.duration_to_frames(spec.duration_sec)
-    cond_inputs = spec_to_condition_tensors(
-        spec=spec,
-        num_frames=num_frames,
-        frame_rate=eng.cfg.frame_rate,
-        num_instruments=eng.cfg.conditioner.num_instruments,
-        num_sfx=eng.cfg.conditioner.num_sfx,
-        tokenizer=eng.tokenizer,
-        device=eng.device,
-        free_text_max_bytes=eng.cfg.conditioner.free_text_max_bytes,
-    )
+    studio_ready = eng.composer_loaded and eng.vocal_ddsp_loaded
+    use_studio = (req.mode == "studio") and (studio_ready or allow_smoke)
 
-    with eng._lock:
-        assert eng.vae is not None and eng.conditioner is not None and eng.dit is not None
-        wav = sample_rectified_flow(
-            vae=eng.vae,
-            conditioner=eng.conditioner,
-            dit=eng.dit,
-            cond_inputs=cond_inputs,
+    if use_studio:
+        with eng._lock:
+            assert eng.composer is not None and eng.vocal_ddsp is not None
+            wav_stereo, _ = render_full_studio_song(
+                spec=spec,
+                composer=eng.composer,
+                vocal_model=eng.vocal_ddsp,
+                sr=eng.cfg.vae.sample_rate,
+                seed=seed,
+            )
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        wav_bytes = _stereo_tensor_to_wav_bytes(wav_stereo, eng.cfg.vae.sample_rate)
+        weights_tag = "trained-studio-v2" if studio_ready else "untrained-random-init"
+        engine_tag = "studio-v2"
+    else:
+        num_frames = eng.cfg.duration_to_frames(spec.duration_sec)
+        cond_inputs = spec_to_condition_tensors(
+            spec=spec,
             num_frames=num_frames,
-            steps=req.steps,
-            cfg_scale=req.cfg_scale,
-            sway_coef=eng.cfg.dit.default_sway_coef,
-            seed=seed,
+            frame_rate=eng.cfg.frame_rate,
+            num_instruments=eng.cfg.conditioner.num_instruments,
+            num_sfx=eng.cfg.conditioner.num_sfx,
+            tokenizer=eng.tokenizer,
+            device=eng.device,
+            free_text_max_bytes=eng.cfg.conditioner.free_text_max_bytes,
         )
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
 
-    wav_bytes = _stereo_tensor_to_wav_bytes(wav[0], eng.cfg.vae.sample_rate)
+        with eng._lock:
+            assert eng.vae is not None and eng.conditioner is not None and eng.dit is not None
+            wav = sample_rectified_flow(
+                vae=eng.vae,
+                conditioner=eng.conditioner,
+                dit=eng.dit,
+                cond_inputs=cond_inputs,
+                num_frames=num_frames,
+                steps=req.steps,
+                cfg_scale=req.cfg_scale,
+                sway_coef=eng.cfg.dit.default_sway_coef,
+                seed=seed,
+            )
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        wav_bytes = _stereo_tensor_to_wav_bytes(wav[0], eng.cfg.vae.sample_rate)
+        weights_tag = "trained" if eng.raw_dit_loaded else "untrained-random-init"
+        engine_tag = "raw-dit"
+
+    out_filename = "omnisonic.wav"
+    if not allow_smoke:
+        _OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+        out_filename = f"song_{int(time.time())}_{seed % 10000:04d}.wav"
+        (_OUTPUTS_DIR / out_filename).write_bytes(wav_bytes)
+        meta_obj = {
+            "filename": out_filename,
+            "prompt": req.prompt,
+            "language": spec.language,
+            "vocal_style": spec.vocal_style,
+            "instruments": spec.instruments,
+            "sfx": [e.sfx_name for e in spec.sfx_events],
+            "duration": round(spec.duration_sec, 2),
+            "bpm": spec.bpm,
+            "seed": seed,
+            "engine": engine_tag,
+            "created_at": time.time(),
+        }
+        (_OUTPUTS_DIR / out_filename).with_suffix(".json").write_text(
+            json.dumps(meta_obj, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
     headers = {
-        "Content-Disposition": 'attachment; filename="omnisonic.wav"',
-        "X-OmniSonic-Weights": "trained" if eng.weights_loaded else "untrained-random-init",
+        "Content-Disposition": f'attachment; filename="{out_filename}"',
+        "X-OmniSonic-Filename": out_filename,
+        "X-OmniSonic-Engine": engine_tag,
+        "X-OmniSonic-Weights": weights_tag,
         "X-OmniSonic-Parsed-Lang": spec.language,
         "X-OmniSonic-Parsed-Vocal": spec.vocal_style,
         "X-OmniSonic-Parsed-Inst": ",".join(spec.instruments),

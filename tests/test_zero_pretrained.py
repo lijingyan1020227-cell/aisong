@@ -23,7 +23,7 @@ FORBIDDEN_ATTRS = {"from_pretrained", "load_pretrained"}
 
 def test_zero_pretrained_ast() -> None:
     root = Path(__file__).resolve().parent.parent / "omnisonic"
-    target_dirs = ["models", "losses", "train", "serve", "conditioners_utils", "cli"]
+    target_dirs = ["models", "losses", "train", "serve", "conditioners_utils", "cli", "studio"]
 
     for sub in target_dirs:
         for py_file in (root / sub).rglob("*.py"):

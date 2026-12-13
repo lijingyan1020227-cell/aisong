@@ -25,8 +25,9 @@ def test_parse_one_line_prompt_zh() -> None:
     assert "sword_unsheathe" in sfx_names
 
 
-def test_fastapi_generate_smoke(monkeypatch) -> None:
+def test_fastapi_generate_smoke(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("OMNISONIC_CONFIG", "configs/tiny_ci.yaml")
+    monkeypatch.setenv("OMNISONIC_CKPT_DIR", str(tmp_path / "empty_ckpt"))
     monkeypatch.setenv("ALLOW_UNTRAINED_SMOKE", "1")
     import omnisonic.serve.app as serve_app
 
@@ -36,6 +37,10 @@ def test_fastapi_generate_smoke(monkeypatch) -> None:
     h = client.get("/health")
     assert h.status_code == 200
     assert h.json()["allow_untrained_smoke"] is True
+
+    ui = client.get("/")
+    assert ui.status_code == 200
+    assert "OmniSonic Studio v2" in ui.text
 
     resp = client.post(
         "/v1/generate",
