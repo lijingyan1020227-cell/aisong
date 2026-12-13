@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from safetensors.torch import load_file as safetensors_load
 
 from omnisonic.conditioners_utils.g2p_multilingual import MultilingualLyricTokenizer
+from omnisonic.conditioners_utils.lyric_writer import generate_song_title_and_lyrics
 from omnisonic.conditioners_utils.prompt_parser import parse_one_line_prompt
 from omnisonic.conditioners_utils.taxonomy import (
     ID_TO_INSTRUMENT,
@@ -33,9 +34,33 @@ from omnisonic.models.conditioners import OmniSonicConditioner
 from omnisonic.models.flow_dit import OmniSonicFlowDiT
 from omnisonic.models.sampler import sample_rectified_flow, spec_to_condition_tensors
 from omnisonic.models.vae import SnakeAudioVAE
-from omnisonic.studio.mastering import render_full_studio_song
+from omnisonic.studio.mastering import render_full_studio_song, render_isolated_studio_stem
 from omnisonic.studio.sf2_renderer import find_fluidsynth_and_soundfont
 from omnisonic.studio.vocal_engine import OmniVocalDDSP
+
+
+class WriteLyricsRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=2000)
+    language: str | None = None
+    instrumental: bool = False
+
+
+class StudioCreateRequest(BaseModel):
+    ui_mode: str = Field(default="simple", pattern="^(simple|custom)$")
+    prompt: str = Field(default="", max_length=2000)
+    title: str | None = None
+    style_tags: str | None = None
+    lyrics: str | None = None
+    instrumental: bool = False
+    language: str | None = None
+    vocal_style: str | None = None
+    instruments: list[str] | None = None
+    sfx: list[str] | None = None
+    duration: float = Field(default=36.0, ge=8.0, le=180.0)
+    bpm: float | None = Field(default=None, ge=45.0, le=210.0)
+    count: int = Field(default=2, ge=1, le=2)
+    engine_mode: str = Field(default="studio", pattern="^(studio|raw_dit)$")
+    seed: int | None = None
 
 
 class GenerateRequest(BaseModel):
@@ -222,14 +247,98 @@ def list_history() -> list[dict[str, Any]]:
     if not _OUTPUTS_DIR.exists():
         return []
     items: list[dict[str, Any]] = []
-    for jp in sorted(_OUTPUTS_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:30]:
+    for jp in sorted(_OUTPUTS_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:40]:
         try:
             meta = json.loads(jp.read_text(encoding="utf-8"))
             if (_OUTPUTS_DIR / meta.get("filename", "")).exists():
+                meta.setdefault("title", meta.get("prompt", "OmniSonic Track")[:24])
+                meta.setdefault("style_tags", ", ".join(meta.get("instruments", [])))
+                meta.setdefault("lyrics", "")
+                meta.setdefault("lyric_timeline", [])
+                meta.setdefault("liked", False)
+                meta.setdefault("cover_hue", (int(meta.get("seed", 100)) % 360))
                 items.append(meta)
         except Exception:
             continue
     return items
+
+
+@app.post("/v1/write_lyrics")
+def write_lyrics(req: WriteLyricsRequest) -> dict[str, str]:
+    return generate_song_title_and_lyrics(
+        prompt=req.prompt,
+        language=req.language,
+        instrumental=req.instrumental,
+    )
+
+
+@app.post("/v1/songs/{filename}/like")
+def toggle_like(filename: str) -> dict[str, Any]:
+    if Path(filename).name != filename or not filename.endswith(".wav"):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    jp = (_OUTPUTS_DIR / filename).with_suffix(".json")
+    if not jp.exists():
+        raise HTTPException(status_code=404, detail="Track metadata not found")
+    meta = json.loads(jp.read_text(encoding="utf-8"))
+    meta["liked"] = not bool(meta.get("liked", False))
+    jp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"filename": filename, "liked": meta["liked"]}
+
+
+@app.delete("/v1/songs/{filename}")
+def delete_song(filename: str) -> dict[str, str]:
+    if Path(filename).name != filename or not filename.endswith(".wav"):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    wav_p = _OUTPUTS_DIR / filename
+    json_p = wav_p.with_suffix(".json")
+    if wav_p.exists():
+        wav_p.unlink()
+    if json_p.exists():
+        json_p.unlink()
+    return {"deleted": filename}
+
+
+@app.get("/v1/stems/{filename}/{stem_type}")
+def download_stem(filename: str, stem_type: str) -> Response:
+    if stem_type not in ("vocals", "instrumental", "drums", "sfx"):
+        raise HTTPException(status_code=400, detail="Invalid stem type (vocals|instrumental|drums|sfx)")
+    if Path(filename).name != filename or not filename.endswith(".wav"):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    jp = (_OUTPUTS_DIR / filename).with_suffix(".json")
+    if not jp.exists():
+        raise HTTPException(status_code=404, detail="Track metadata not found")
+
+    meta = json.loads(jp.read_text(encoding="utf-8"))
+    eng = get_engine()
+    eng.maybe_hot_reload()
+    spec = parse_one_line_prompt(
+        prompt=meta.get("combined_prompt") or meta.get("prompt") or "music",
+        duration_sec=float(meta.get("duration", 36.0)),
+        explicit_lyrics=meta.get("lyrics"),
+        explicit_lang=meta.get("language"),
+        explicit_inst=meta.get("instruments") or None,
+        explicit_sfx=meta.get("sfx") or None,
+        explicit_vocal=meta.get("vocal_style"),
+        explicit_bpm=meta.get("bpm"),
+    )
+    with eng._lock:
+        assert eng.composer is not None and eng.vocal_ddsp is not None
+        wav_stereo = render_isolated_studio_stem(
+            spec=spec,
+            composer=eng.composer,
+            vocal_model=eng.vocal_ddsp,
+            stem_type=stem_type,
+            sr=eng.cfg.vae.sample_rate,
+            seed=int(meta.get("seed", 42)),
+        )
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    wav_bytes = _stereo_tensor_to_wav_bytes(wav_stereo, eng.cfg.vae.sample_rate)
+    return Response(
+        content=wav_bytes,
+        media_type="audio/wav",
+        headers={"Content-Disposition": f'attachment; filename="{stem_type}_{filename}"'},
+    )
 
 
 @app.get("/v1/outputs/{filename}")
@@ -279,6 +388,128 @@ def reload_weights() -> dict[str, Any]:
     return eng.load_or_init()
 
 
+@app.post("/v1/studio/create")
+def studio_create(req: StudioCreateRequest, smoke: bool = False) -> dict[str, Any]:
+    eng = get_engine()
+    eng.maybe_hot_reload()
+    allow_smoke = smoke or os.environ.get("ALLOW_UNTRAINED_SMOKE", "0") == "1"
+    if not eng.weights_loaded and not allow_smoke:
+        raise HTTPException(status_code=503, detail="Model weights not loaded yet.")
+
+    base_prompt = (req.prompt or "").strip() or (req.style_tags or "").strip() or "日系燃系搖滾女聲"
+    auto_meta = generate_song_title_and_lyrics(
+        prompt=f"{base_prompt} {req.style_tags or ''}",
+        language=req.language,
+        instrumental=req.instrumental,
+        seed=req.seed,
+    )
+    title_base = (req.title or "").strip() or auto_meta["title"]
+    lyrics = (req.lyrics or "").strip()
+    if req.ui_mode == "simple" or (not lyrics and not req.instrumental):
+        lyrics = auto_meta["lyrics"]
+    if req.instrumental:
+        lyrics = auto_meta["lyrics"]
+
+    combined_prompt = f"{base_prompt} {req.style_tags or ''}".strip()
+    spec = parse_one_line_prompt(
+        prompt=combined_prompt,
+        duration_sec=req.duration,
+        explicit_lyrics=lyrics,
+        explicit_lang="instrumental" if req.instrumental else req.language,
+        explicit_inst=req.instruments,
+        explicit_sfx=req.sfx,
+        explicit_vocal=req.vocal_style,
+        explicit_bpm=req.bpm,
+    )
+
+    studio_ready = eng.composer_loaded and eng.vocal_ddsp_loaded
+    use_studio = (req.engine_mode == "studio") and (studio_ready or allow_smoke)
+    base_seed = req.seed if req.seed is not None else random.randint(1000, 2**31 - 1)
+
+    tracks_out: list[dict[str, Any]] = []
+    _OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+    for take_idx in range(req.count):
+        take_seed = base_seed + take_idx * 7919
+        take_label = f" (Take {'AB'[take_idx]})" if req.count > 1 else ""
+        take_title = f"{title_base}{take_label}"
+
+        if use_studio:
+            with eng._lock:
+                assert eng.composer is not None and eng.vocal_ddsp is not None
+                wav_stereo, studio_meta = render_full_studio_song(
+                    spec=spec,
+                    composer=eng.composer,
+                    vocal_model=eng.vocal_ddsp,
+                    sr=eng.cfg.vae.sample_rate,
+                    seed=take_seed,
+                )
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            wav_bytes = _stereo_tensor_to_wav_bytes(wav_stereo, eng.cfg.vae.sample_rate)
+            lyric_timeline = studio_meta.get("lyric_timeline", [])
+            engine_tag = "studio-v2.5"
+        else:
+            num_frames = eng.cfg.duration_to_frames(spec.duration_sec)
+            cond_inputs = spec_to_condition_tensors(
+                spec=spec,
+                num_frames=num_frames,
+                frame_rate=eng.cfg.frame_rate,
+                num_instruments=eng.cfg.conditioner.num_instruments,
+                num_sfx=eng.cfg.conditioner.num_sfx,
+                tokenizer=eng.tokenizer,
+                device=eng.device,
+                free_text_max_bytes=eng.cfg.conditioner.free_text_max_bytes,
+            )
+            with eng._lock:
+                assert eng.vae is not None and eng.conditioner is not None and eng.dit is not None
+                wav = sample_rectified_flow(
+                    vae=eng.vae,
+                    conditioner=eng.conditioner,
+                    dit=eng.dit,
+                    cond_inputs=cond_inputs,
+                    num_frames=num_frames,
+                    steps=16,
+                    cfg_scale=5.0,
+                    sway_coef=eng.cfg.dit.default_sway_coef,
+                    seed=take_seed,
+                )
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            wav_bytes = _stereo_tensor_to_wav_bytes(wav[0], eng.cfg.vae.sample_rate)
+            lyric_timeline = []
+            engine_tag = "raw-dit-v3"
+
+        fname = f"suno_{int(time.time())}_{take_idx}_{take_seed % 10000:04d}.wav"
+        (_OUTPUTS_DIR / fname).write_bytes(wav_bytes)
+        meta_obj = {
+            "id": fname,
+            "filename": fname,
+            "title": take_title,
+            "prompt": base_prompt,
+            "combined_prompt": combined_prompt,
+            "style_tags": (req.style_tags or "").strip() or auto_meta["style_tags"],
+            "lyrics": lyrics,
+            "lyric_timeline": lyric_timeline,
+            "language": spec.language,
+            "vocal_style": spec.vocal_style,
+            "instruments": spec.instruments,
+            "sfx": [e.sfx_name for e in spec.sfx_events],
+            "duration": round(spec.duration_sec, 2),
+            "bpm": spec.bpm,
+            "seed": take_seed,
+            "engine": engine_tag,
+            "liked": False,
+            "cover_hue": take_seed % 360,
+            "created_at": time.time() + (0.01 * take_idx),
+        }
+        (_OUTPUTS_DIR / fname).with_suffix(".json").write_text(
+            json.dumps(meta_obj, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        tracks_out.append(meta_obj)
+
+    return {"tracks": tracks_out}
+
+
 @app.post("/v1/generate")
 def generate(req: GenerateRequest, smoke: bool = False) -> Response:
     eng = get_engine()
@@ -307,10 +538,11 @@ def generate(req: GenerateRequest, smoke: bool = False) -> Response:
     studio_ready = eng.composer_loaded and eng.vocal_ddsp_loaded
     use_studio = (req.mode == "studio") and (studio_ready or allow_smoke)
 
+    studio_meta_out: dict[str, Any] = {}
     if use_studio:
         with eng._lock:
             assert eng.composer is not None and eng.vocal_ddsp is not None
-            wav_stereo, _ = render_full_studio_song(
+            wav_stereo, studio_meta_out = render_full_studio_song(
                 spec=spec,
                 composer=eng.composer,
                 vocal_model=eng.vocal_ddsp,
@@ -321,7 +553,7 @@ def generate(req: GenerateRequest, smoke: bool = False) -> Response:
                 torch.cuda.empty_cache()
         wav_bytes = _stereo_tensor_to_wav_bytes(wav_stereo, eng.cfg.vae.sample_rate)
         weights_tag = "trained-studio-v2" if studio_ready else "untrained-random-init"
-        engine_tag = "studio-v2"
+        engine_tag = "studio-v2.5"
     else:
         num_frames = eng.cfg.duration_to_frames(spec.duration_sec)
         cond_inputs = spec_to_condition_tensors(
@@ -360,8 +592,14 @@ def generate(req: GenerateRequest, smoke: bool = False) -> Response:
         out_filename = f"song_{int(time.time())}_{seed % 10000:04d}.wav"
         (_OUTPUTS_DIR / out_filename).write_bytes(wav_bytes)
         meta_obj = {
+            "id": out_filename,
             "filename": out_filename,
+            "title": generate_song_title_and_lyrics(req.prompt, seed=seed)["title"],
             "prompt": req.prompt,
+            "combined_prompt": req.prompt,
+            "style_tags": f"{spec.language}, {spec.vocal_style}, {', '.join(spec.instruments)}",
+            "lyrics": spec.lyrics,
+            "lyric_timeline": studio_meta_out.get("lyric_timeline", []),
             "language": spec.language,
             "vocal_style": spec.vocal_style,
             "instruments": spec.instruments,
@@ -370,6 +608,8 @@ def generate(req: GenerateRequest, smoke: bool = False) -> Response:
             "bpm": spec.bpm,
             "seed": seed,
             "engine": engine_tag,
+            "liked": False,
+            "cover_hue": seed % 360,
             "created_at": time.time(),
         }
         (_OUTPUTS_DIR / out_filename).with_suffix(".json").write_text(

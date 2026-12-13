@@ -32,6 +32,7 @@ def test_fastapi_generate_smoke(monkeypatch, tmp_path) -> None:
     import omnisonic.serve.app as serve_app
 
     serve_app._ENGINE = None
+    monkeypatch.setattr(serve_app, "_OUTPUTS_DIR", tmp_path / "outputs")
     client = TestClient(serve_app.app)
 
     h = client.get("/health")
@@ -40,7 +41,24 @@ def test_fastapi_generate_smoke(monkeypatch, tmp_path) -> None:
 
     ui = client.get("/")
     assert ui.status_code == 200
-    assert "OmniSonic Studio v2" in ui.text
+    assert "OmniSonic" in ui.text
+
+    wl = client.post("/v1/write_lyrics", json={"prompt": "燃系搖滾女聲"})
+    assert wl.status_code == 200
+    assert "[Chorus]" in wl.json()["lyrics"]
+
+    sc = client.post(
+        "/v1/studio/create",
+        json={"ui_mode": "simple", "prompt": "空靈鋼琴大提琴", "duration": 8.0, "count": 2},
+    )
+    assert sc.status_code == 200
+    tracks = sc.json()["tracks"]
+    assert len(tracks) == 2
+    assert len(tracks[0]["lyric_timeline"]) >= 1
+
+    stem = client.get(f"/v1/stems/{tracks[0]['filename']}/instrumental")
+    assert stem.status_code == 200
+    assert stem.content[:4] == b"RIFF"
 
     resp = client.post(
         "/v1/generate",

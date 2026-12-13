@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import random
+import re
 
 import torch
 
@@ -142,14 +143,78 @@ def _humanize_and_enrich_events(
         ev.velocity = max(35, min(127, ev.velocity + rng.randint(-6, 6)))
 
 
+def _build_lyric_timeline(
+    lyrics: str,
+    section_bars: list[tuple[str, int, int]],
+    sec_per_beat: float,
+    total_sec: float,
+) -> list[dict]:
+    """Maps lyric stanzas onto exact ComposerGPT section start/end timestamps for karaoke sync."""
+    sec_blocks: dict[str, list[str]] = {}
+    cur_key = "Verse"
+    for raw_line in (lyrics or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        m = re.match(r"^\[(Intro|Verse\s*\d*|Pre-?Chorus|Chorus|Bridge|Outro|Solo)\](.*)$", line, re.IGNORECASE)
+        if m:
+            tag = m.group(1).lower().replace("-", "").replace(" ", "")
+            if tag.startswith("intro"):
+                cur_key = "Intro"
+            elif tag.startswith("prechorus"):
+                cur_key = "PreChorus"
+            elif tag.startswith("chorus"):
+                cur_key = "Chorus"
+            elif tag.startswith("bridge"):
+                cur_key = "Bridge"
+            elif tag.startswith("outro"):
+                cur_key = "Outro"
+            else:
+                cur_key = "Verse"
+            rem = m.group(2).strip()
+            if rem:
+                sec_blocks.setdefault(cur_key, []).append(rem)
+        else:
+            sec_blocks.setdefault(cur_key, []).append(line)
+
+    # Also support single-line inline bracket lyrics like "[Verse] ... [Chorus] ..."
+    if len(sec_blocks) <= 1 and "[" in (lyrics or ""):
+        sec_blocks.clear()
+        parts = re.split(r"(\[(?:Intro|Verse\s*\d*|Pre-?Chorus|Chorus|Bridge|Outro|Solo)\])", lyrics, flags=re.IGNORECASE)
+        cur = "Verse"
+        for p in parts:
+            p = p.strip()
+            if not p:
+                continue
+            if p.startswith("[") and p.endswith("]"):
+                t = p[1:-1].lower().replace("-", "").replace(" ", "")
+                cur = "PreChorus" if "pre" in t else ("Chorus" if "chorus" in t else ("Intro" if "intro" in t else ("Outro" if "outro" in t else "Verse")))
+            else:
+                sec_blocks.setdefault(cur, []).append(p)
+
+    timeline: list[dict] = []
+    for sec_name, b0, b1 in section_bars:
+        t0 = round(b0 * 4.0 * sec_per_beat, 2)
+        t1 = round(min(total_sec, b1 * 4.0 * sec_per_beat), 2)
+        lines = sec_blocks.get(sec_name) or sec_blocks.get("Verse") or ([lyrics.strip()] if lyrics.strip() else ["♪ Instrumental ♪"])
+        timeline.append({
+            "section": sec_name,
+            "start_sec": t0,
+            "end_sec": t1,
+            "lines": lines,
+        })
+    return timeline
+
+
 def render_full_studio_song(
     spec: ParsedSongSpec,
     composer: ComposerGPT,
     vocal_model: OmniVocalDDSP,
     sr: int = 44100,
     seed: int | None = None,
+    stem_only: str | None = None,
 ) -> tuple[torch.Tensor, dict]:
-    """Composes and renders a studio-mastered 44.1kHz stereo song from scratch."""
+    """Composes and renders a studio-mastered 44.1kHz stereo song (or isolated stem) from scratch."""
     arr = compose_arrangement(composer, spec, seed=seed)
     total_samples = int(round(spec.duration_sec * sr))
     sec_per_beat = 60.0 / max(40.0, spec.bpm)
@@ -173,25 +238,34 @@ def render_full_studio_song(
     chords_inst = non_drum_insts[2] if len(non_drum_insts) > 2 else "grand_piano"
     bass_inst = "synth_bass_808" if "808" in spec.raw_prompt or "電音" in spec.raw_prompt.lower() else "bass_guitar"
 
-    # 1. Render instrumental stems via SF2/FluidSynth (with pan spread)
-    lead1_stem = _rms_normalize(render_instrument_stem(by_track["lead1"], lead1_inst, spec.bpm, total_samples, sr, pan=42), 0.11)
-    if "electric_guitar" in lead1_inst or "distorted_guitar" in lead1_inst:
-        lead1_stem = _guitar_amp_and_haas(lead1_stem, sr)
+    need_inst = stem_only in (None, "instrumental")
+    need_drums = stem_only in (None, "instrumental", "drums")
+    need_vocals = stem_only in (None, "vocals")
+    need_sfx = stem_only in (None, "sfx")
 
-    lead2_stem = _rms_normalize(render_instrument_stem(by_track["lead2"], lead2_inst, spec.bpm, total_samples, sr, pan=88), 0.09)
-    chords_stem = _rms_normalize(render_instrument_stem(by_track["chords"], chords_inst, spec.bpm, total_samples, sr, pan=64), 0.10)
-    bass_stem = _rms_normalize(render_instrument_stem(by_track["bass"], bass_inst, spec.bpm, total_samples, sr, pan=64), 0.14)
-    drums_stem = _rms_normalize(render_instrument_stem(by_track["drums"], "rock_drums", spec.bpm, total_samples, sr, is_drums=True, pan=64), 0.15)
-
-    # Chorus Choir Harmony pad boost during Chorus bars
-    chorus_chords = [ev for ev in by_track["chords"] if ev.section == "Chorus"]
+    lead1_stem = torch.zeros(2, total_samples, dtype=torch.float32)
+    lead2_stem = torch.zeros(2, total_samples, dtype=torch.float32)
+    chords_stem = torch.zeros(2, total_samples, dtype=torch.float32)
+    bass_stem = torch.zeros(2, total_samples, dtype=torch.float32)
     choir_pad = torch.zeros(2, total_samples, dtype=torch.float32)
-    if chorus_chords:
-        choir_pad = _rms_normalize(render_instrument_stem(chorus_chords, "choir_pad", spec.bpm, total_samples, sr, pan=64), 0.07)
+    drums_stem = torch.zeros(2, total_samples, dtype=torch.float32)
 
-    # 2. Hybrid Lead Vocals: Real Human SF2 Multi-Samples (Voice Oohs + Solo Vox) + OmniVocalDDSP Articulation
+    if need_inst:
+        lead1_stem = _rms_normalize(render_instrument_stem(by_track["lead1"], lead1_inst, spec.bpm, total_samples, sr, pan=42), 0.11)
+        if "electric_guitar" in lead1_inst or "distorted_guitar" in lead1_inst:
+            lead1_stem = _guitar_amp_and_haas(lead1_stem, sr)
+        lead2_stem = _rms_normalize(render_instrument_stem(by_track["lead2"], lead2_inst, spec.bpm, total_samples, sr, pan=88), 0.09)
+        chords_stem = _rms_normalize(render_instrument_stem(by_track["chords"], chords_inst, spec.bpm, total_samples, sr, pan=64), 0.10)
+        bass_stem = _rms_normalize(render_instrument_stem(by_track["bass"], bass_inst, spec.bpm, total_samples, sr, pan=64), 0.14)
+        chorus_chords = [ev for ev in by_track["chords"] if ev.section == "Chorus"]
+        if chorus_chords:
+            choir_pad = _rms_normalize(render_instrument_stem(chorus_chords, "choir_pad", spec.bpm, total_samples, sr, pan=64), 0.07)
+
+    if need_drums:
+        drums_stem = _rms_normalize(render_instrument_stem(by_track["drums"], "rock_drums", spec.bpm, total_samples, sr, is_drums=True, pan=64), 0.15)
+
     vocal_stem = torch.zeros(2, total_samples, dtype=torch.float32)
-    if spec.language != "instrumental" and by_track["vocal"]:
+    if need_vocals and spec.language != "instrumental" and by_track["vocal"]:
         oct_shift = -12 if "male" in spec.vocal_style else 0
         sf2_vox_main = render_expressive_vocal_sf2(
             by_track["vocal"], spec.bpm, total_samples, sr, gm_program=53, octave_shift=oct_shift, pan=62
@@ -208,24 +282,23 @@ def render_full_studio_song(
             vocal_stem = _rms_normalize(ddsp_vox, 0.15)
         vocal_stem = _stereo_plate_reverb(vocal_stem, sr, wet=0.22)
 
-    # 3. Render Beat-Synced Real + Physical Foley SFX
     chorus_bar = next((sb[1] for sb in arr.section_bars if sb[0] == "Chorus"), None)
     chorus_start_sec = (chorus_bar * 4.0 * sec_per_beat) if chorus_bar is not None else None
-    sfx_stem = render_sfx_timeline(spec.sfx_events, chorus_start_sec, total_samples, sr, seed=seed)
+    sfx_stem = torch.zeros(2, total_samples, dtype=torch.float32)
+    if need_sfx:
+        sfx_stem = render_sfx_timeline(spec.sfx_events, chorus_start_sec, total_samples, sr, seed=seed)
 
-    # 4. Vocal -> Midrange sidechain ducking + Section dynamic arc (Chorus lifts +2.5 dB!)
     inst_mid = lead1_stem + lead2_stem + chords_stem + choir_pad
-    if spec.language != "instrumental":
+    if stem_only is None and spec.language != "instrumental" and need_inst:
         v_env = vocal_stem.abs().mean(dim=0)
-        # Smooth envelope with 40ms window
         kernel = max(1, int(0.04 * sr))
         v_smooth = torch.nn.functional.avg_pool1d(v_env.view(1, 1, -1), kernel_size=kernel, stride=1, padding=kernel // 2).view(-1)[:total_samples]
         duck = 1.0 - torch.clamp(v_smooth * 2.5, 0.0, 0.30)
         inst_mid = inst_mid * duck.unsqueeze(0)
 
-    inst_mid = _stereo_plate_reverb(inst_mid, sr, wet=0.18)
+    if need_inst:
+        inst_mid = _stereo_plate_reverb(inst_mid, sr, wet=0.18)
 
-    # Section dynamics envelope (Intro softer, Chorus full power)
     dyn_env = torch.ones(total_samples, dtype=torch.float32)
     for sec_name, b0, b1 in arr.section_bars:
         s0 = max(0, min(total_samples, int(round(b0 * 4.0 * sec_per_beat * sr))))
@@ -239,14 +312,41 @@ def render_full_studio_song(
         elif sec_name == "Outro":
             dyn_env[s0:s1] = torch.linspace(0.95, 0.45, max(1, s1 - s0))
 
-    music_mix = (inst_mid + bass_stem + drums_stem + vocal_stem) * dyn_env.unsqueeze(0)
-    full_mix = _mastering_chain(music_mix + sfx_stem * 0.90)
+    if stem_only == "vocals":
+        out_audio = _mastering_chain(vocal_stem * dyn_env.unsqueeze(0), target_rms=0.16) if vocal_stem.abs().max() > 1e-6 else vocal_stem
+    elif stem_only == "instrumental":
+        out_audio = _mastering_chain((inst_mid + bass_stem + drums_stem) * dyn_env.unsqueeze(0))
+    elif stem_only == "drums":
+        out_audio = _mastering_chain(drums_stem * dyn_env.unsqueeze(0), target_rms=0.16)
+    elif stem_only == "sfx":
+        out_audio = torch.tanh(sfx_stem * 1.1) * 0.96
+    else:
+        music_mix = (inst_mid + bass_stem + drums_stem + vocal_stem) * dyn_env.unsqueeze(0)
+        out_audio = _mastering_chain(music_mix + sfx_stem * 0.90)
 
+    lyric_timeline = _build_lyric_timeline(spec.lyrics, arr.section_bars, sec_per_beat, spec.duration_sec)
     meta = {
         "genre": arr.genre,
         "scale": arr.scale,
         "sections": arr.section_bars,
+        "lyric_timeline": lyric_timeline,
         "instruments_rendered": [lead1_inst, lead2_inst, chords_inst, bass_inst, "drums"],
         "chorus_start_sec": chorus_start_sec,
     }
-    return full_mix, meta
+    return out_audio, meta
+
+
+def render_isolated_studio_stem(
+    spec: ParsedSongSpec,
+    composer: ComposerGPT,
+    vocal_model: OmniVocalDDSP,
+    stem_type: str,
+    sr: int = 44100,
+    seed: int | None = None,
+) -> torch.Tensor:
+    if stem_type not in ("vocals", "instrumental", "drums", "sfx"):
+        raise ValueError(f"Unsupported stem_type: {stem_type}")
+    wav, _ = render_full_studio_song(
+        spec=spec, composer=composer, vocal_model=vocal_model, sr=sr, seed=seed, stem_only=stem_type
+    )
+    return wav

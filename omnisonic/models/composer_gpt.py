@@ -275,7 +275,12 @@ def tokens_to_arrangement(
     prev_sec = None
     sec_start = 0
 
+    scale_iv = SCALES.get(scale, SCALES["minor"])
+    seen_sec_bars: dict[str, int] = {}
+
     for b_idx, (sec_name, chord_name, evs) in enumerate(arranged_bars):
+        rep_count = seen_sec_bars.get(sec_name, 0)
+        seen_sec_bars[sec_name] = rep_count + 1
         chords_per_bar.append(chord_name)
         if sec_name != prev_sec:
             if prev_sec is not None:
@@ -283,16 +288,36 @@ def tokens_to_arrangement(
             prev_sec = sec_name
             sec_start = b_idx
         for ev in evs:
+            pitch = ev.midi_pitch
+            # Apply subtle scale-locked phrase contour variation on repeated bars
+            if ev.track in ("vocal", "lead1") and rep_count >= 2 and (rep_count % 2 == 1) and ev.start_beat >= 2.0:
+                step = 2 if (b_idx % 2 == 0) else -2
+                cand = pitch + step
+                if ((cand - root_pc) % 12) in scale_iv:
+                    pitch = cand
             all_events.append(
                 NoteEvent(
                     track=ev.track,
                     start_beat=b_idx * 4.0 + ev.start_beat,
                     duration_beats=ev.duration_beats,
-                    midi_pitch=ev.midi_pitch,
+                    midi_pitch=pitch,
                     velocity=ev.velocity,
                     section=sec_name,
                 )
             )
+        # Add 4th-bar drummer snare/tom fill into next phrase
+        if (b_idx % 4 == 3) and sec_name in ("Verse", "PreChorus", "Chorus"):
+            for f_i, drum_p in enumerate((38, 45, 43, 38)):
+                all_events.append(
+                    NoteEvent(
+                        track="drums",
+                        start_beat=b_idx * 4.0 + 3.0 + f_i * 0.25,
+                        duration_beats=0.25,
+                        midi_pitch=drum_p,
+                        velocity=85 + f_i * 8,
+                        section=sec_name,
+                    )
+                )
     if prev_sec is not None:
         section_bars.append((prev_sec, sec_start, len(arranged_bars)))
 

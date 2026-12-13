@@ -3,454 +3,941 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OmniSonic Studio v2 — 從零自研 44.1kHz 無損 AI 音樂工作站</title>
+  <title>OmniSonic Studio — 100% 從零自研 AI 音樂創作平台</title>
   <style>
     :root {
-      --bg: #080a12;
-      --panel: rgba(18, 22, 36, 0.78);
-      --border: rgba(130, 145, 255, 0.22);
-      --accent: #7c5cff;
-      --accent2: #00e5ff;
-      --pink: #ff3e9d;
-      --text: #eef1ff;
-      --muted: #98a2c8;
-      --success: #16d98a;
+      --bg: #09090d;
+      --sidebar: #0e0f16;
+      --panel: #131520;
+      --card: #191c2b;
+      --card-hover: #212538;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-hi: rgba(168, 85, 247, 0.45);
+      --accent: #a855f7;
+      --accent2: #06b6d4;
+      --pink: #ec4899;
+      --text: #f4f5f9;
+      --muted: #9ca3af;
+      --green: #10b981;
     }
     * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: "Segoe UI", "Noto Sans TC", system-ui, sans-serif;
-      background: radial-gradient(circle at 15% 10%, rgba(124, 92, 255, 0.22), transparent 40%),
-                  radial-gradient(circle at 85% 20%, rgba(0, 229, 255, 0.14), transparent 35%),
-                  var(--bg);
-      color: var(--text);
-      min-height: 100vh;
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font-family: "Segoe UI", "Noto Sans TC", system-ui, sans-serif; overflow: hidden; }
+    button, input, textarea, select { font-family: inherit; }
+
+    /* 4-Zone Suno Desktop Shell */
+    .shell {
+      display: grid;
+      grid-template-columns: 208px 376px 1fr 310px;
+      height: calc(100vh - 76px);
+      width: 100vw;
     }
-    .wrap { max-width: 1180px; margin: 0 auto; padding: 20px 18px 60px; }
-    header {
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-      gap: 12px; padding: 14px 18px; border-radius: 16px;
-      background: var(--panel); border: 1px solid var(--border); backdrop-filter: blur(16px);
-      margin-bottom: 20px;
+    @media (max-width: 1240px) { .shell { grid-template-columns: 185px 340px 1fr 0px; } .inspector { display: none !important; } }
+    @media (max-width: 900px) {
+      html, body { overflow: auto; }
+      .shell { grid-template-columns: 1fr; height: auto; padding-bottom: 92px; }
+      .sidebar { flex-direction: row !important; flex-wrap: wrap; border-right: none !important; border-bottom: 1px solid var(--border); }
     }
-    .brand { display: flex; align-items: center; gap: 12px; }
-    .logo {
-      width: 40px; height: 40px; border-radius: 12px;
-      background: linear-gradient(135deg, var(--accent), var(--pink));
-      display: grid; place-items: center; font-weight: 800; font-size: 18px;
+
+    /* Left Sidebar */
+    .sidebar {
+      background: var(--sidebar); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; justify-content: space-between; padding: 16px 12px;
     }
-    .brand h1 { margin: 0; font-size: 1.15rem; letter-spacing: 0.4px; }
-    .brand small { color: var(--muted); font-size: 0.8rem; }
-    .pill {
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 6px 12px; border-radius: 999px; font-size: 0.82rem;
-      background: rgba(22, 217, 138, 0.12); border: 1px solid rgba(22, 217, 138, 0.35); color: var(--success);
+    .brand { display: flex; align-items: center; gap: 10px; padding: 4px 6px 16px; }
+    .brand-icon {
+      width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center;
+      background: linear-gradient(135deg, var(--accent), var(--pink)); font-weight: 800; font-size: 16px;
     }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--success); box-shadow: 0 0 8px var(--success); }
-    .grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 18px; }
-    @media (max-width: 920px) { .grid { grid-template-columns: 1fr; } }
-    .card {
-      background: var(--panel); border: 1px solid var(--border); border-radius: 18px;
-      padding: 18px; backdrop-filter: blur(14px);
+    .brand-name { font-weight: 800; font-size: 1.05rem; letter-spacing: 0.4px; }
+    .brand-tag { font-size: 0.68rem; color: var(--accent2); font-weight: 600; }
+    .nav { display: flex; flex-direction: column; gap: 4px; }
+    .nav-btn {
+      display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px;
+      border: none; background: transparent; color: var(--muted); font-size: 0.9rem; font-weight: 600;
+      cursor: pointer; text-align: left; transition: all 0.14s;
     }
-    .card h2 { margin: 0 0 12px; font-size: 1.02rem; color: #fff; display: flex; align-items: center; justify-content: space-between; }
-    textarea, input[type="text"], input[type="number"], select {
-      width: 100%; background: rgba(7, 9, 17, 0.85); color: var(--text);
-      border: 1px solid var(--border); border-radius: 12px; padding: 11px 13px;
-      font-size: 0.94rem; outline: none; transition: border-color .15s;
+    .nav-btn:hover { background: rgba(255,255,255,0.05); color: #fff; }
+    .nav-btn.active { background: rgba(168, 85, 247, 0.16); color: #fff; border: 1px solid rgba(168, 85, 247, 0.35); }
+    .status-box {
+      padding: 10px; border-radius: 11px; background: rgba(16, 185, 129, 0.08);
+      border: 1px solid rgba(16, 185, 129, 0.25); font-size: 0.75rem; line-height: 1.45; color: #cbd5e1;
     }
-    textarea:focus, input:focus, select:focus { border-color: var(--accent2); }
-    .presets { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 12px 0; }
-    @media (max-width: 600px) { .presets { grid-template-columns: 1fr; } }
-    .preset-btn {
-      text-align: left; padding: 9px 11px; border-radius: 10px; cursor: pointer;
-      background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255,255,255,0.08);
-      color: var(--text); font-size: 0.83rem; transition: all .15s;
+    .status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--green); margin-right: 6px; box-shadow: 0 0 8px var(--green); }
+
+    /* Create Panel */
+    .create-pane {
+      background: var(--panel); border-right: 1px solid var(--border);
+      display: flex; flex-direction: column; height: 100%; overflow-y: auto; padding: 16px;
     }
-    .preset-btn:hover { background: rgba(124, 92, 255, 0.2); border-color: var(--accent); }
-    .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
-    .row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-top: 10px; }
-    label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 5px; }
-    .tag-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
-    .mini-btn {
-      font-size: 0.75rem; padding: 4px 8px; border-radius: 7px; cursor: pointer;
-      background: rgba(0, 229, 255, 0.10); border: 1px solid rgba(0, 229, 255, 0.25); color: var(--accent2);
+    .create-pane::-webkit-scrollbar, .feed-pane::-webkit-scrollbar, .inspector::-webkit-scrollbar { width: 6px; }
+    .create-pane::-webkit-scrollbar-thumb, .feed-pane::-webkit-scrollbar-thumb, .inspector::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 99px; }
+
+    .top-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
+    .seg { display: inline-flex; background: #090a10; border: 1px solid var(--border); border-radius: 99px; padding: 3px; }
+    .seg button {
+      border: none; background: transparent; color: var(--muted); padding: 6px 13px; border-radius: 99px;
+      font-size: 0.8rem; font-weight: 700; cursor: pointer; transition: all 0.15s;
     }
-    .chip-pool { display: flex; flex-wrap: wrap; gap: 6px; max-height: 116px; overflow-y: auto; padding: 4px 0; }
+    .seg button.active { background: #26293d; color: #fff; }
+    .ver-select {
+      background: #090a10; color: var(--accent2); border: 1px solid var(--border); border-radius: 8px;
+      padding: 6px 8px; font-size: 0.76rem; font-weight: 700; outline: none; cursor: pointer;
+    }
+
+    .field { margin-bottom: 12px; }
+    .field-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+    .field-label { font-size: 0.78rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+    textarea, input[type="text"], input[type="number"], select.std {
+      width: 100%; background: #090a10; color: var(--text); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 11px; font-size: 0.88rem; outline: none; resize: vertical;
+    }
+    textarea:focus, input:focus { border-color: var(--accent); }
+
+    .pill-btn {
+      border: 1px solid var(--border); background: rgba(255,255,255,0.04); color: var(--text);
+      padding: 4px 9px; border-radius: 7px; font-size: 0.74rem; font-weight: 600; cursor: pointer;
+    }
+    .pill-btn:hover { border-color: var(--accent2); color: var(--accent2); }
+    .pill-btn.magic { background: rgba(168, 85, 247, 0.18); border-color: rgba(168, 85, 247, 0.45); color: #e9d5ff; }
+
+    .switch-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 9px 11px; border-radius: 10px; background: #0d0f18; border: 1px solid var(--border);
+      font-size: 0.83rem; font-weight: 600; margin-bottom: 12px;
+    }
+    .chip-wrap { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
     .chip {
-      font-size: 0.76rem; padding: 4px 9px; border-radius: 999px; cursor: pointer; user-select: none;
-      background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); color: var(--muted);
+      font-size: 0.73rem; padding: 4px 8px; border-radius: 99px; cursor: pointer; user-select: none;
+      background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); color: var(--muted);
     }
-    .chip.active { background: rgba(124, 92, 255, 0.35); border-color: var(--accent2); color: #fff; }
-    .gen-btn {
-      width: 100%; margin-top: 14px; padding: 14px; border: 0; border-radius: 13px; cursor: pointer;
-      font-size: 1rem; font-weight: 700; color: #fff; letter-spacing: 0.5px;
-      background: linear-gradient(90deg, var(--accent), var(--pink));
-      box-shadow: 0 8px 26px rgba(124, 92, 255, 0.35); transition: transform .12s, opacity .15s;
+    .chip:hover { color: #fff; border-color: rgba(255,255,255,0.3); }
+    .chip.on { background: rgba(168, 85, 247, 0.28); border-color: var(--accent); color: #fff; }
+
+    .sfx-builder { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; margin-top: 6px; }
+    .sfx-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+    .sfx-pill {
+      display: inline-flex; align-items: center; gap: 5px; font-size: 0.73rem;
+      background: rgba(6, 182, 212, 0.14); border: 1px solid rgba(6, 182, 212, 0.35);
+      color: #a5f3fc; padding: 3px 8px; border-radius: 99px;
     }
-    .gen-btn:hover { transform: translateY(-1px); }
-    .gen-btn:disabled { opacity: 0.55; cursor: wait; transform: none; }
-    details { margin-top: 12px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 10px; }
-    summary { cursor: pointer; font-size: 0.88rem; color: var(--accent2); font-weight: 600; }
-    canvas { width: 100%; height: 118px; border-radius: 12px; background: #05070e; border: 1px solid rgba(255,255,255,0.08); }
-    .player-meta { margin: 10px 0; font-size: 0.83rem; color: var(--muted); line-height: 1.5; }
-    audio { width: 100%; margin-top: 6px; }
-    .dl-btn {
-      display: inline-block; margin-top: 8px; padding: 8px 14px; border-radius: 9px;
-      background: rgba(22, 217, 138, 0.16); border: 1px solid rgba(22, 217, 138, 0.4);
-      color: var(--success); text-decoration: none; font-size: 0.85rem; font-weight: 600;
+    .sfx-pill b { cursor: pointer; color: #fff; }
+
+    .cta-create {
+      width: 100%; padding: 13px; border: none; border-radius: 12px; cursor: pointer;
+      font-size: 0.96rem; font-weight: 800; color: #fff; letter-spacing: 0.5px;
+      background: linear-gradient(90deg, #9333ea, #ec4899);
+      box-shadow: 0 6px 24px rgba(168, 85, 247, 0.35); transition: transform 0.1s, opacity 0.15s;
+      margin-top: 4px;
     }
-    .hist-list { display: flex; flex-direction: column; gap: 9px; max-height: 360px; overflow-y: auto; margin-top: 10px; }
-    .hist-item {
-      padding: 10px 12px; border-radius: 11px; background: rgba(255,255,255,0.035);
-      border: 1px solid rgba(255,255,255,0.08); cursor: pointer; transition: border-color .15s;
+    .cta-create:hover { transform: translateY(-1px); }
+    .cta-create:disabled { opacity: 0.55; cursor: wait; transform: none; }
+
+    /* Center Feed */
+    .feed-pane { background: var(--bg); height: 100%; overflow-y: auto; padding: 16px 18px; }
+    .feed-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+    .feed-title { font-size: 1.1rem; font-weight: 800; margin: 0; }
+    .filter-row { display: flex; gap: 6px; align-items: center; }
+    .filter-btn {
+      border: 1px solid var(--border); background: var(--panel); color: var(--muted);
+      padding: 6px 11px; border-radius: 99px; font-size: 0.78rem; font-weight: 600; cursor: pointer;
     }
-    .hist-item:hover { border-color: var(--accent2); }
-    .hist-title { font-size: 0.87rem; font-weight: 600; color: #fff; margin-bottom: 4px; }
-    .hist-sub { font-size: 0.76rem; color: var(--muted); }
+    .filter-btn.active { background: #fff; color: #09090d; border-color: #fff; }
+    .search-box { width: 175px !important; padding: 6px 10px !important; font-size: 0.8rem !important; border-radius: 99px !important; }
+
+    .song-list { display: flex; flex-direction: column; gap: 10px; }
+    .song-card {
+      display: grid; grid-template-columns: 74px 1fr; gap: 14px; padding: 12px; border-radius: 14px;
+      background: var(--card); border: 1px solid var(--border); transition: all 0.15s; cursor: pointer;
+    }
+    .song-card:hover { background: var(--card-hover); border-color: rgba(255,255,255,0.18); }
+    .song-card.active { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(168, 85, 247, 0.35); }
+    .cover {
+      width: 74px; height: 74px; border-radius: 10px; position: relative; overflow: hidden;
+      display: grid; place-items: center; flex-shrink: 0; font-size: 1.4rem;
+    }
+    .cover-play {
+      position: absolute; inset: 0; background: rgba(0,0,0,0.45); display: grid; place-items: center;
+      opacity: 0; transition: opacity 0.15s; font-size: 1.35rem; color: #fff;
+    }
+    .song-card:hover .cover-play, .song-card.playing .cover-play { opacity: 1; }
+    .song-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .song-name { font-weight: 700; font-size: 0.96rem; color: #fff; }
+    .ver-badge {
+      font-size: 0.68rem; font-weight: 700; padding: 2px 6px; border-radius: 5px;
+      background: rgba(6, 182, 212, 0.18); color: var(--accent2);
+    }
+    .song-meta { font-size: 0.76rem; color: var(--muted); margin: 4px 0 8px; }
+    .song-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .act-btn {
+      border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.04); color: #e2e8f0;
+      padding: 4px 9px; border-radius: 7px; font-size: 0.74rem; font-weight: 600; cursor: pointer;
+    }
+    .act-btn:hover { background: rgba(255,255,255,0.12); }
+    .act-btn.liked { color: #fb7185; border-color: rgba(251, 113, 133, 0.45); background: rgba(251, 113, 133, 0.12); }
+    .stem-wrap { position: relative; display: inline-block; }
+    .stem-menu {
+      position: absolute; bottom: 110%; left: 0; z-index: 40; min-width: 155px;
+      background: #10121c; border: 1px solid var(--border-hi); border-radius: 10px;
+      padding: 5px; box-shadow: 0 10px 30px rgba(0,0,0,0.65); display: none;
+    }
+    .stem-menu.open { display: flex; flex-direction: column; gap: 2px; }
+    .stem-menu a {
+      padding: 6px 9px; font-size: 0.77rem; color: var(--text); text-decoration: none; border-radius: 6px;
+    }
+    .stem-menu a:hover { background: rgba(168, 85, 247, 0.25); }
+
+    /* Skeleton Loader */
+    .skel {
+      height: 96px; border-radius: 14px; border: 1px solid var(--border-hi);
+      background: linear-gradient(90deg, #161826 25%, #23273d 50%, #161826 75%);
+      background-size: 200% 100%; animation: shimmer 1.4s infinite;
+      display: flex; align-items: center; padding: 0 18px; gap: 14px; font-size: 0.88rem; color: #e9d5ff;
+    }
+    @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+
+    /* Explore Grid */
+    .explore-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+    .exp-card {
+      padding: 14px; border-radius: 14px; background: var(--card); border: 1px solid var(--border);
+      cursor: pointer; transition: transform 0.12s, border-color 0.15s;
+    }
+    .exp-card:hover { transform: translateY(-2px); border-color: var(--accent2); }
+
+    /* Right Inspector & Synced Karaoke Lyrics */
+    .inspector {
+      background: var(--sidebar); border-left: 1px solid var(--border);
+      height: 100%; overflow-y: auto; padding: 16px; display: flex; flex-direction: column;
+    }
+    .insp-cover {
+      width: 100%; aspect-ratio: 16 / 10; border-radius: 14px; display: grid; place-items: center;
+      font-size: 2.2rem; font-weight: 800; color: rgba(255,255,255,0.9); margin-bottom: 12px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.4);
+    }
+    .insp-title { font-size: 1.08rem; font-weight: 800; margin: 0 0 4px; }
+    .insp-style { font-size: 0.78rem; color: var(--accent2); margin-bottom: 12px; line-height: 1.4; }
+    .karaoke-box { flex: 1; display: flex; flex-direction: column; gap: 10px; }
+    .k-sec {
+      padding: 10px 12px; border-radius: 10px; background: rgba(255,255,255,0.03);
+      border: 1px solid transparent; cursor: pointer; transition: all 0.2s;
+    }
+    .k-sec:hover { background: rgba(255,255,255,0.06); }
+    .k-sec.now {
+      background: rgba(168, 85, 247, 0.18); border-color: rgba(168, 85, 247, 0.55);
+      box-shadow: 0 0 18px rgba(168, 85, 247, 0.18);
+    }
+    .k-tag { font-size: 0.72rem; font-weight: 800; color: var(--accent2); margin-bottom: 4px; }
+    .k-line { font-size: 0.88rem; line-height: 1.55; color: #cbd5e1; white-space: pre-line; }
+    .k-sec.now .k-line { color: #fff; font-weight: 600; }
+
+    /* Bottom Persistent Player Bar */
+    .player-bar {
+      position: fixed; left: 0; right: 0; bottom: 0; height: 76px; z-index: 60;
+      background: rgba(12, 13, 20, 0.96); border-top: 1px solid var(--border); backdrop-filter: blur(18px);
+      display: grid; grid-template-columns: 260px 1fr 270px; align-items: center; padding: 0 18px; gap: 16px;
+    }
+    @media (max-width: 900px) { .player-bar { grid-template-columns: 1fr auto; } .pb-viz, .pb-info { display: none; } }
+    .pb-info { display: flex; align-items: center; gap: 11px; min-width: 0; }
+    .pb-thumb { width: 46px; height: 46px; border-radius: 8px; flex-shrink: 0; display: grid; place-items: center; font-weight: 800; }
+    .pb-title { font-size: 0.88rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pb-sub { font-size: 0.74rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pb-center { display: flex; flex-direction: column; align-items: center; gap: 5px; }
+    .pb-controls { display: flex; align-items: center; gap: 14px; }
+    .pb-btn { background: none; border: none; color: #e2e8f0; cursor: pointer; font-size: 1rem; padding: 4px; }
+    .pb-play {
+      width: 34px; height: 34px; border-radius: 50%; border: none; cursor: pointer;
+      background: #fff; color: #09090d; font-size: 0.95rem; font-weight: 800; display: grid; place-items: center;
+    }
+    .pb-scrub { display: flex; align-items: center; gap: 8px; width: 100%; max-width: 540px; font-size: 0.72rem; color: var(--muted); }
+    .pb-scrub input[type="range"] { flex: 1; accent-color: var(--accent); cursor: pointer; }
+    .pb-viz { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+    #viz { width: 150px; height: 38px; border-radius: 6px; background: #07080e; }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <header>
-      <div class="brand">
-        <div class="logo">Ω</div>
-        <div>
-          <h1>OmniSonic Studio v2</h1>
-          <small>100% 從零自研 ComposerGPT × 44.1kHz 無損多軌母帶 × 拍點同步音效</small>
+  <div class="shell">
+    <!-- 1. Left Navigation Sidebar -->
+    <aside class="sidebar">
+      <div>
+        <div class="brand">
+          <div class="brand-icon">Ω</div>
+          <div>
+            <div class="brand-name">OmniSonic</div>
+            <div class="brand-tag">ZERO-PRETRAINED AI</div>
+          </div>
+        </div>
+        <nav class="nav">
+          <button class="nav-btn active" id="navCreate" onclick="switchTab('create')">🎵 創作工作台 Create</button>
+          <button class="nav-btn" id="navLibrary" onclick="switchTab('library')">📚 我的曲庫 Library</button>
+          <button class="nav-btn" id="navExplore" onclick="switchTab('explore')">✨ 靈感廣場 Explore</button>
+          <button class="nav-btn" id="navTrc" onclick="switchTab('trc')">🚀 3B TPU 超算指南</button>
+        </nav>
+      </div>
+      <div class="status-box" id="gpuStatusBox">
+        <div><span class="status-dot"></span><b id="statusTitle">連線中...</b></div>
+        <div id="statusDetail" style="margin-top:4px;color:#94a3b8;">檢查 RTX 5060 與音源庫</div>
+      </div>
+    </aside>
+
+    <!-- 2. Create Studio Panel -->
+    <section class="create-pane">
+      <div class="top-switch-row">
+        <div class="seg">
+          <button id="modeSimpleBtn" class="active" onclick="setUiMode('simple')">簡易模式</button>
+          <button id="modeCustomBtn" onclick="setUiMode('custom')">自訂模式</button>
+        </div>
+        <select id="engineMode" class="ver-select" title="選擇從零訓練的模型架構">
+          <option value="studio">v2.5 Studio 混音</option>
+          <option value="raw_dit">v3.0 Raw-DiT</option>
+        </select>
+      </div>
+
+      <!-- Simple Mode Block -->
+      <div id="simpleBlock">
+        <div class="field">
+          <div class="field-head">
+            <span class="field-label">歌曲靈感描述</span>
+            <button class="pill-btn" type="button" onclick="rollRandomIdea()">🎲 隨機靈感</button>
+          </div>
+          <textarea id="simplePrompt" rows="4" placeholder="描述你想做的歌曲風格、人聲語種、樂器與音效...">中日雙語燃系女聲搖滾，前奏雷雨和武士刀拔刀音效，電吉他搭配古箏與大提琴，副歌爆發</textarea>
         </div>
       </div>
-      <div class="pill"><span class="dot"></span><span id="healthText">連線中...</span></div>
-    </header>
 
-    <div class="grid">
-      <section class="card">
-        <h2>一句話做出你的專屬歌曲 <span id="statusTimer" style="font-size:0.82rem;color:var(--accent2)"></span></h2>
-        <label for="prompt">描述曲風、人聲語種、樂器與時間軸音效（繁中 / 日文 / 英文皆可）</label>
-        <textarea id="prompt" rows="3">中日雙語燃系女聲搖滾，前奏雷雨和武士刀拔刀音效，電吉他搭配古箏與大提琴，副歌爆發</textarea>
-
-        <div class="presets">
-          <button class="preset-btn" onclick="applyPreset(0)">🔥 燃系中日女聲搖滾 + 拔刀雷雨</button>
-          <button class="preset-btn" onclick="applyPreset(1)">🌸 國風古箏二胡女聲 + 風鈴細雨</button>
-          <button class="preset-btn" onclick="applyPreset(2)">🌌 空靈女高音無詞吟唱 + 海浪交響</button>
-          <button class="preset-btn" onclick="applyPreset(3)">⚡ 賽博重低音電音 + 警笛雷射</button>
-          <button class="preset-btn" onclick="applyPreset(4)">🎻 史詩合唱管弦交響 + 戰鼓鐘聲</button>
-          <button class="preset-btn" onclick="applyPreset(5)">🌙 深夜鋼琴大提琴薩克斯風 + 雨聲</button>
+      <!-- Custom Mode Block -->
+      <div id="customBlock" style="display:none;">
+        <div class="field">
+          <div class="field-head">
+            <span class="field-label">歌詞與結構 (Lyrics)</span>
+            <button class="pill-btn magic" id="aiLyricsBtn" type="button" onclick="autoWriteLyrics()">✨ AI 自動寫詞</button>
+          </div>
+          <div class="chip-wrap" style="margin:0 0 6px;">
+            <button class="pill-btn" type="button" onclick="insertTag('[Intro]\n')">+Intro</button>
+            <button class="pill-btn" type="button" onclick="insertTag('[Verse 1]\n')">+Verse</button>
+            <button class="pill-btn" type="button" onclick="insertTag('[PreChorus]\n')">+PreChorus</button>
+            <button class="pill-btn" type="button" onclick="insertTag('[Chorus]\n')">+Chorus</button>
+            <button class="pill-btn" type="button" onclick="insertTag('[Outro]\n')">+Outro</button>
+          </div>
+          <textarea id="customLyrics" rows="5" placeholder="輸入歌詞，或點右上角「✨ AI 自動寫詞」一鍵生成..."></textarea>
         </div>
 
-        <div class="row2">
-          <div>
-            <label for="duration">歌曲長度：<b id="durLabel">36</b> 秒</label>
-            <input id="duration" type="range" min="10" max="120" value="36" oninput="durLabel.textContent=this.value" />
-          </div>
-          <div>
-            <label for="language">人聲語種</label>
-            <select id="language">
-              <option value="">自動偵測</option>
-              <option value="mixed">中日 / 多語混唱</option>
-              <option value="zh">中文人聲 (Mandarin)</option>
-              <option value="ja">日文動漫 (Japanese)</option>
-              <option value="en">英文人聲 (English)</option>
-              <option value="vocalise">空靈無詞吟唱 (Vocalise)</option>
-              <option value="instrumental">純音樂無人聲</option>
+        <div class="field">
+          <div class="field-head"><span class="field-label">曲風與樂器組合 (Style of Music)</span></div>
+          <input id="customStyle" type="text" value="中日雙語燃系女聲搖滾, 電吉他, 古箏, 大提琴, 142bpm" />
+          <div class="chip-wrap" id="styleChips"></div>
+        </div>
+
+        <div class="field">
+          <div class="field-head"><span class="field-label">時間軸音效設計器 (SFX Timeline)</span></div>
+          <div class="sfx-builder">
+            <select id="sfxTiming" class="std" style="padding:6px;">
+              <option value="0:00-0:06">前奏 (0:00)</option>
+              <option value="0:10">副歌前 (0:10)</option>
+              <option value="0:14">副歌爆發 (0:14)</option>
+              <option value="0:26">尾奏 (0:26)</option>
             </select>
+            <select id="sfxChoice" class="std" style="padding:6px;">
+              <option value="sword_unsheathe">武士刀拔刀</option>
+              <option value="heavy_storm">雷雨交加</option>
+              <option value="thunder">震撼打雷</option>
+              <option value="ocean_waves">海浪拍岸</option>
+              <option value="wind_chime">清脆風鈴</option>
+              <option value="impact_boom">重低音爆破</option>
+              <option value="police_siren">都市警笛</option>
+              <option value="vinyl_crackle">黑膠噪聲</option>
+            </select>
+            <button class="pill-btn" type="button" onclick="addSfxEvent()">+加入</button>
           </div>
+          <div class="sfx-pills" id="sfxPills"></div>
         </div>
 
-        <details open>
-          <summary>進階編曲控制台（歌詞、唱腔、樂器選配、精確時間軸音效）</summary>
-          <div style="margin-top:10px">
-            <label>自訂歌詞 / 吟唱結構（點標籤快速插入）</label>
-            <div class="tag-bar">
-              <button class="mini-btn" type="button" onclick="addTag('[Intro] ')">+Intro</button>
-              <button class="mini-btn" type="button" onclick="addTag('[Verse] ')">+Verse</button>
-              <button class="mini-btn" type="button" onclick="addTag('[PreChorus] ')">+PreChorus</button>
-              <button class="mini-btn" type="button" onclick="addTag('[Chorus] ')">+Chorus</button>
-              <button class="mini-btn" type="button" onclick="addTag('[Outro] ')">+Outro</button>
-              <button class="mini-btn" type="button" onclick="addTag('<vocalise:ah> ')">+ah吟唱</button>
-            </div>
-            <textarea id="lyrics" rows="2" placeholder="例：[Verse] 穿越暴風雨的夜空 [PreChorus] 聽見刀鋒在呼喚 [Chorus] 燃え上がれ 破曉之刃劃開黑夜"></textarea>
+        <div class="field">
+          <div class="field-head"><span class="field-label">歌名 (Title)</span></div>
+          <input id="customTitle" type="text" placeholder="留空將由 AI 自動命名" />
+        </div>
+      </div>
+
+      <!-- Shared Controls -->
+      <div class="switch-row">
+        <span>🎹 純音樂模式 (Instrumental / 無人聲)</span>
+        <input id="instrumentalToggle" type="checkbox" style="width:18px;height:18px;accent-color:var(--accent);" />
+      </div>
+
+      <div class="switch-row">
+        <span>🎧 一次生成 2 首 A/B 版本（像 Suno 一樣挑歌）</span>
+        <input id="abToggle" type="checkbox" checked style="width:18px;height:18px;accent-color:var(--accent);" />
+      </div>
+
+      <div class="field">
+        <div class="field-head">
+          <span class="field-label">歌曲長度</span>
+          <b id="durVal" style="font-size:0.84rem;color:var(--accent2);">36 秒</b>
+        </div>
+        <input id="durationRange" type="range" min="12" max="120" value="36" style="width:100%;accent-color:var(--accent);" oninput="durVal.textContent=this.value+' 秒'" />
+      </div>
+
+      <button class="cta-create" id="createBtn" onclick="createSongs()">🎵 Create 立即從零創作</button>
+    </section>
+
+    <!-- 3. Center Song Feed / Library / Explore / TRC -->
+    <main class="feed-pane">
+      <div id="viewSongs">
+        <div class="feed-header">
+          <h2 class="feed-title" id="feedHeading">創作工作區 Workspaces</h2>
+          <div class="filter-row">
+            <button class="filter-btn active" onclick="setFilter('all', this)">全部</button>
+            <button class="filter-btn" onclick="setFilter('liked', this)">❤️ 收藏</button>
+            <button class="filter-btn" onclick="setFilter('inst', this)">純音樂</button>
+            <input id="searchInput" class="search-box" type="text" placeholder="搜尋歌名/樂器..." oninput="renderFeed()" />
           </div>
+        </div>
+        <div class="song-list" id="songList"></div>
+      </div>
 
-          <div class="row3">
-            <div>
-              <label for="vocalStyle">唱腔音色</label>
-              <select id="vocalStyle"><option value="">自動配對</option></select>
-            </div>
-            <div>
-              <label for="bpm">節奏 BPM（空白=自動）</label>
-              <input id="bpm" type="number" min="50" max="200" placeholder="自動" />
-            </div>
-            <div>
-              <label for="seed">隨機種子（空白=隨機）</label>
-              <input id="seed" type="number" placeholder="隨機" />
-            </div>
-          </div>
+      <div id="viewExplore" style="display:none;">
+        <div class="feed-header"><h2 class="feed-title">✨ 靈感廣場 — 一鍵載入配方並開始做歌</h2></div>
+        <div class="explore-grid" id="exploreGrid"></div>
+      </div>
 
-          <div style="margin-top:10px">
-            <label>多選搭配樂器（可不選由 AI 自動編制）</label>
-            <div id="instPool" class="chip-pool"></div>
-          </div>
+      <div id="viewTrc" style="display:none;">
+        <div class="feed-header"><h2 class="feed-title">🚀 免費 32~64 顆 Google TPU 超算訓練路線</h2></div>
+        <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px;line-height:1.7;font-size:0.9rem;color:#cbd5e1;">
+          <p>本機 RTX 5060 目前以 <b>100% 零外部模型權重</b> 的 <code>ComposerGPT + FluidR3 無損音源庫 + OmniVocalDDSP</code> 引擎運作。</p>
+          <p>若要讓 <b>純端到端波形大模型（3.1B 參數）</b> 透過 <code>$0</code> 免費算力練出商業級真人中文/日文歌詞直唱能力，本專案已內建完整 Google TRC（TPU Research Cloud）套件：</p>
+          <ul>
+            <li>組態檔：<code>configs/ultra_3b_tpu.yaml</code>（3.1B OmniSonicFlowDiT）</li>
+            <li>XLA 訓練器：<code>omnisonic/train/train_tpu_xla.py</code></li>
+            <li>Pod 一鍵啟動：<code>bash scripts/trc_tpu_launch.sh omnisonic-pod us-central2-b v4-32 &lt;BUCKET&gt;</code></li>
+            <li>免費申請教學與申請信範本：<code>docs/GOOGLE_TRC_FREE_TPU_GUIDE.md</code></li>
+          </ul>
+          <p>練完權重放進模型資料夾後，將左側上方版本下拉切到 <b>v3.0 Raw-DiT</b> 即可無縫接管網頁生成！</p>
+        </div>
+      </div>
+    </main>
 
-          <div style="margin-top:10px">
-            <label>指定時間軸音效（點選或手打如 <code>0:00-0:06:rain, 0:08:sword_unsheathe</code>）</label>
-            <input id="sfxInput" type="text" placeholder="例：0:00-0:06:rain@pan=-0.3, 0:08:sword_unsheathe@pan=0.4" />
-            <div id="sfxPool" class="chip-pool" style="margin-top:6px"></div>
-          </div>
-        </details>
-
-        <button id="genBtn" class="gen-btn" onclick="generateSong()">🎵 立即從零作曲並混音成歌（44.1kHz Stereo WAV）</button>
-      </section>
-
-      <section class="card">
-        <h2>即時母帶播放器與頻譜分析</h2>
-        <canvas id="viz" width="600" height="140"></canvas>
-        <div class="player-meta" id="nowPlayingMeta">尚未播放歌曲 — 點擊左側生成或從下方曲庫試聽</div>
-        <audio id="player" controls crossorigin="anonymous"></audio>
-        <div><a id="dlLink" class="dl-btn" href="#" download="omnisonic.wav" style="display:none">⬇ 下載 44.1kHz 無損 WAV</a></div>
-
-        <h2 style="margin-top:18px">最近生成的作品曲庫</h2>
-        <div id="histList" class="hist-list"></div>
-      </section>
-    </div>
+    <!-- 4. Right Song Inspector & Synchronized Karaoke Lyrics -->
+    <aside class="inspector">
+      <div class="insp-cover" id="inspCover" style="background:linear-gradient(135deg,#4c1d95,#be185d);">Ω</div>
+      <h3 class="insp-title" id="inspTitle">點選左側曲目試聽與看詞</h3>
+      <div class="insp-style" id="inspStyle">44.1kHz Stereo • 100% From-Scratch Studio</div>
+      <div class="karaoke-box" id="karaokeBox">
+        <div style="color:var(--muted);font-size:0.84rem;">播放任何歌曲時，這裡會即時同步滾動目前段落（Intro / Verse / PreChorus / Chorus / Outro），點擊段落可直接跳轉試聽。</div>
+      </div>
+    </aside>
   </div>
 
+  <!-- Fixed Bottom Persistent Player Bar -->
+  <footer class="player-bar">
+    <div class="pb-info">
+      <div class="pb-thumb" id="pbThumb" style="background:linear-gradient(135deg,#7c3aed,#ec4899);">Ω</div>
+      <div style="min-width:0;">
+        <div class="pb-title" id="pbTitle">尚未播放歌曲</div>
+        <div class="pb-sub" id="pbSub">OmniSonic Studio v2.5</div>
+      </div>
+    </div>
+
+    <div class="pb-center">
+      <div class="pb-controls">
+        <button class="pb-btn" onclick="prevTrack()" title="上一首">⏮</button>
+        <button class="pb-play" id="pbPlayBtn" onclick="togglePlay()">▶</button>
+        <button class="pb-btn" onclick="nextTrack()" title="下一首">⏭</button>
+        <button class="pb-btn" id="loopBtn" onclick="toggleLoop()" title="單曲循環" style="opacity:0.5;">🔁</button>
+      </div>
+      <div class="pb-scrub">
+        <span id="pbCur">0:00</span>
+        <input id="pbSeek" type="range" min="0" max="100" value="0" step="0.1" oninput="seekAudio(this.value)" />
+        <span id="pbDur">0:00</span>
+      </div>
+    </div>
+
+    <div class="pb-viz">
+      <canvas id="viz" width="220" height="44"></canvas>
+      <a id="pbDl" class="pill-btn" href="#" download="song.wav" style="text-decoration:none;display:none;">⬇ WAV</a>
+    </div>
+  </footer>
+
+  <audio id="audioEl" crossorigin="anonymous"></audio>
+
   <script>
-    const PRESETS = [
-      {
-        prompt: "中日雙語燃系女聲搖滾，前奏雷雨和武士刀拔刀音效，電吉他搭配古箏與大提琴，副歌爆發",
-        lyrics: "[Verse] 穿越暴風雨的夜空 [PreChorus] 聽見刀鋒在呼喚 [Chorus] 燃え上がれ 破曉之刃劃開黑夜",
-        lang: "mixed"
-      },
-      {
-        prompt: "古風抒情女聲，前奏微風與風鈴聲，古箏搭配二胡、竹笛與太鼓",
-        lyrics: "[Verse] 青石巷落雨聲輕 [Chorus] 千年一夢畫中行",
-        lang: "zh"
-      },
-      {
-        prompt: "空靈女高音無詞吟唱，前奏海浪與風鈴，鋼琴搭配古箏與大提琴，副歌交響爆發",
-        lyrics: "[Intro] <vocalise:mm> [Verse] <vocalise:ah> [Chorus] <vocalise:oh> <vibrato>",
-        lang: "vocalise"
-      },
-      {
-        prompt: "賽博龐克電音女聲 132bpm，前奏警笛與電波聲，合成器主音搭配 808 重低音與電吉他",
-        lyrics: "[Verse] Neon lights in rain [Chorus] Hack the night awake",
-        lang: "en"
-      },
-      {
-        prompt: "史詩管弦樂大合唱，前奏教堂鐘聲與狂風，弦樂團、銅管與定音鼓震撼爆發",
-        lyrics: "[Intro] <vocalise:mm> [Chorus] <vocalise:ah> <belt>",
-        lang: "vocalise"
-      },
-      {
-        prompt: "深夜爵士抒情男聲 78bpm，黑膠噪聲與雨聲，鋼琴搭配大提琴與薩克斯風",
-        lyrics: "[Verse] 雨滴敲打窗邊的微光 [Chorus] 讓音樂停在這一夜",
-        lang: "zh"
-      }
+    const STYLE_CHIPS = [
+      "燃系搖滾", "中日混唱", "日系動漫", "古風國樂", "電吉他", "古箏", "大提琴", "鋼琴",
+      "二胡", "太鼓", "808貝斯", "管弦樂", "女高音", "男聲搖滾", "薩克斯風"
+    ];
+    const RANDOM_IDEAS = [
+      "中日雙語燃系女聲搖滾，前奏雷雨和武士刀拔刀音效，電吉他搭配古箏與大提琴，副歌爆發",
+      "古風武俠女聲，前奏微風與風鈴，古箏搭配二胡、竹笛與太鼓，108bpm",
+      "空靈女高音無詞吟唱，前奏海浪與風鈴，鋼琴搭配大提琴與管弦樂，副歌史詩爆發",
+      "賽博龐克電音女聲 132bpm，前奏警笛與雷射，合成器主音搭配 808 重低音與電吉他",
+      "深夜爵士抒情男聲 78bpm，黑膠噪聲與細雨，鋼琴搭配大提琴與薩克斯風"
+    ];
+    const EXPLORE_TEMPLATES = [
+      { title: "破曉之刃 (中日燃系搖滾)", prompt: RANDOM_IDEAS[0], hue: 280 },
+      { title: "煙雨青石巷 (國風古箏二胡)", prompt: RANDOM_IDEAS[1], hue: 190 },
+      { title: "星海潮汐 (空靈女高音吟唱)", prompt: RANDOM_IDEAS[2], hue: 220 },
+      { title: "霓虹殘響 2099 (賽博電音)", prompt: RANDOM_IDEAS[3], hue: 315 },
+      { title: "夜雨咖啡館 (深夜爵士)", prompt: RANDOM_IDEAS[4], hue: 35 },
+      { title: "諸神黃昏 (史詩交響合唱)", prompt: "史詩管弦樂大合唱，前奏教堂鐘聲與狂風，弦樂團、銅管與定音鼓震撼爆發", hue: 15 }
     ];
 
-    const FEATURED_INST = [
-      "electric_guitar","guzheng","cello","piano","violin","string_ensemble","taiko","erhu","dizi",
-      "koto","shamisen","shakuhachi","bass_guitar","synth_bass_808","synth_lead","saxophone","brass_section","timpani","choir_pad"
-    ];
-    const FEATURED_SFX = [
-      "rain","heavy_storm","thunder","sword_unsheathe","metal_clash","wind_chime","ocean_waves",
-      "fire_crackle","riser_sweep","impact_boom","vinyl_crackle","police_siren","laser_zap","church_bell","clock_tick","heartbeat"
-    ];
+    let uiMode = "simple";
+    let feedFilter = "all";
+    let allTracks = [];
+    let activeTrack = null;
+    let customSfxList = ["0:00-0:06:heavy_storm", "0:03:thunder", "0:08:sword_unsheathe"];
+    let audioCtx, analyser, sourceNode;
 
-    const selectedInst = new Set();
-    const selectedSfx = new Set();
-
-    function applyPreset(i) {
-      const p = PRESETS[i];
-      document.getElementById("prompt").value = p.prompt;
-      document.getElementById("lyrics").value = p.lyrics;
-      document.getElementById("language").value = p.lang;
+    function fmtTime(s) {
+      s = Math.max(0, Math.floor(s || 0));
+      return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
     }
-    function addTag(t) {
-      const el = document.getElementById("lyrics");
-      el.value += t;
+
+    function coverGrad(hue) {
+      const h1 = (hue || 260) % 360;
+      const h2 = (h1 + 52) % 360;
+      return `linear-gradient(135deg, hsl(${h1}, 72%, 38%), hsl(${h2}, 82%, 48%))`;
+    }
+
+    function setUiMode(mode) {
+      uiMode = mode;
+      document.getElementById("modeSimpleBtn").classList.toggle("active", mode === "simple");
+      document.getElementById("modeCustomBtn").classList.toggle("active", mode === "custom");
+      document.getElementById("simpleBlock").style.display = mode === "simple" ? "block" : "none";
+      document.getElementById("customBlock").style.display = mode === "custom" ? "block" : "none";
+    }
+
+    function switchTab(tab) {
+      ["navCreate","navLibrary","navExplore","navTrc"].forEach(id => document.getElementById(id).classList.remove("active"));
+      document.getElementById("viewSongs").style.display = (tab === "create" || tab === "library") ? "block" : "none";
+      document.getElementById("viewExplore").style.display = tab === "explore" ? "block" : "none";
+      document.getElementById("viewTrc").style.display = tab === "trc" ? "block" : "none";
+      if (tab === "create") { document.getElementById("navCreate").classList.add("active"); document.getElementById("feedHeading").textContent = "創作工作區 Workspaces"; }
+      if (tab === "library") { document.getElementById("navLibrary").classList.add("active"); document.getElementById("feedHeading").textContent = "我的曲庫 Library"; }
+      if (tab === "explore") { document.getElementById("navExplore").classList.add("active"); }
+      if (tab === "trc") { document.getElementById("navTrc").classList.add("active"); }
+    }
+
+    function rollRandomIdea() {
+      const box = document.getElementById("simplePrompt");
+      const cur = box.value.trim();
+      const picks = RANDOM_IDEAS.filter(x => x !== cur);
+      box.value = picks[Math.floor(Math.random() * picks.length)];
+    }
+
+    function insertTag(tag) {
+      const el = document.getElementById("customLyrics");
+      el.value += (el.value && !el.value.endsWith("\n") ? "\n" : "") + tag;
       el.focus();
     }
 
-    function renderChips() {
-      const ip = document.getElementById("instPool");
-      FEATURED_INST.forEach(name => {
-        const c = document.createElement("span");
-        c.className = "chip";
-        c.textContent = name;
-        c.onclick = () => {
-          if (selectedInst.has(name)) { selectedInst.delete(name); c.classList.remove("active"); }
-          else { selectedInst.add(name); c.classList.add("active"); }
-        };
-        ip.appendChild(c);
+    function renderSfxPills() {
+      const box = document.getElementById("sfxPills");
+      box.innerHTML = "";
+      customSfxList.forEach((s, idx) => {
+        const sp = document.createElement("span");
+        sp.className = "sfx-pill";
+        sp.innerHTML = `${s} <b onclick="removeSfx(${idx})">×</b>`;
+        box.appendChild(sp);
       });
-      const sp = document.getElementById("sfxPool");
-      FEATURED_SFX.forEach(name => {
-        const c = document.createElement("span");
-        c.className = "chip";
-        c.textContent = name;
-        c.onclick = () => {
-          if (selectedSfx.has(name)) { selectedSfx.delete(name); c.classList.remove("active"); }
-          else { selectedSfx.add(name); c.classList.add("active"); }
+    }
+    function addSfxEvent() {
+      const tm = document.getElementById("sfxTiming").value;
+      const sx = document.getElementById("sfxChoice").value;
+      customSfxList.push(`${tm}:${sx}`);
+      renderSfxPills();
+    }
+    function removeSfx(idx) {
+      customSfxList.splice(idx, 1);
+      renderSfxPills();
+    }
+
+    async function autoWriteLyrics() {
+      const btn = document.getElementById("aiLyricsBtn");
+      const stylePrompt = document.getElementById("customStyle").value.trim() || document.getElementById("simplePrompt").value.trim();
+      btn.disabled = true;
+      btn.textContent = "寫詞中...";
+      try {
+        const resp = await fetch("/v1/write_lyrics", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            prompt: stylePrompt,
+            instrumental: document.getElementById("instrumentalToggle").checked
+          })
+        });
+        const data = await resp.json();
+        document.getElementById("customLyrics").value = data.lyrics || "";
+        if (!document.getElementById("customTitle").value.trim()) {
+          document.getElementById("customTitle").value = data.title || "";
+        }
+        if (!document.getElementById("customStyle").value.trim()) {
+          document.getElementById("customStyle").value = data.style_tags || "";
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "✨ AI 自動寫詞";
+      }
+    }
+
+    function setFilter(f, btn) {
+      feedFilter = f;
+      document.querySelectorAll(".filter-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderFeed();
+    }
+
+    function initStaticChips() {
+      const sc = document.getElementById("styleChips");
+      STYLE_CHIPS.forEach(name => {
+        const el = document.createElement("span");
+        el.className = "chip";
+        el.textContent = name;
+        el.onclick = () => {
+          const inp = document.getElementById("customStyle");
+          const val = inp.value.trim();
+          if (!val.includes(name)) inp.value = val ? `${val}, ${name}` : name;
         };
-        sp.appendChild(c);
+        sc.appendChild(el);
+      });
+
+      const eg = document.getElementById("exploreGrid");
+      EXPLORE_TEMPLATES.forEach(t => {
+        const c = document.createElement("div");
+        c.className = "exp-card";
+        c.innerHTML = `<div style="height:86px;border-radius:10px;background:${coverGrad(t.hue)};display:grid;place-items:center;font-weight:800;margin-bottom:10px;">▶ 一鍵套用</div>
+          <div style="font-weight:700;font-size:0.9rem;margin-bottom:4px;">${t.title}</div>
+          <div style="font-size:0.75rem;color:var(--muted);line-height:1.4;">${t.prompt}</div>`;
+        c.onclick = () => {
+          setUiMode("simple");
+          document.getElementById("simplePrompt").value = t.prompt;
+          switchTab("create");
+        };
+        eg.appendChild(c);
       });
     }
 
-    async function loadMeta() {
+    async function loadHealth() {
       try {
         const h = await (await fetch("/health")).json();
-        document.getElementById("healthText").textContent =
-          `${h.engine || "OmniSonic"} • ${h.gpu || h.device} • ${h.weights_loaded ? "模型已就緒" : "初始化中"}`;
-        const tax = await (await fetch("/v1/taxonomy")).json();
-        const vs = document.getElementById("vocalStyle");
-        (tax.vocal_styles || []).forEach(v => {
-          const opt = document.createElement("option");
-          opt.value = v; opt.textContent = v;
-          vs.appendChild(opt);
-        });
-      } catch (e) {
-        document.getElementById("healthText").textContent = "API 連線檢查失敗";
+        document.getElementById("statusTitle").textContent = h.weights_loaded ? "RTX 5060 就緒" : "等待權重";
+        document.getElementById("statusDetail").textContent = `${h.gpu || h.device} • 44.1kHz 無損`;
+      } catch {
+        document.getElementById("statusTitle").textContent = "離線";
       }
     }
 
     async function loadHistory() {
-      try {
-        const list = await (await fetch("/v1/history")).json();
-        const box = document.getElementById("histList");
-        box.innerHTML = "";
-        if (!list.length) {
-          box.innerHTML = '<div style="color:var(--muted);font-size:0.84rem">尚無歷史曲目，按左側立即生成第一首！</div>';
-          return;
-        }
-        list.forEach(item => {
-          const d = document.createElement("div");
-          d.className = "hist-item";
-          d.innerHTML = `<div class="hist-title">${item.prompt}</div>
-            <div class="hist-sub">${item.duration}s • ${item.language} • ${item.vocal_style} • 樂器: ${(item.instruments||[]).join(", ")}</div>`;
-          d.onclick = () => playTrackUrl(`/v1/outputs/${encodeURIComponent(item.filename)}`, item);
-          box.appendChild(d);
-        });
-      } catch (_) {}
+      const resp = await fetch("/v1/history");
+      allTracks = await resp.json();
+      renderFeed();
+      if (!activeTrack && allTracks.length > 0) {
+        selectInspector(allTracks[0], false);
+      }
     }
 
-    let audioCtx, analyser, sourceNode;
+    function renderFeed(pendingCount = 0) {
+      const list = document.getElementById("songList");
+      const q = document.getElementById("searchInput").value.trim().toLowerCase();
+      list.innerHTML = "";
+
+      for (let i = 0; i < pendingCount; i++) {
+        const sk = document.createElement("div");
+        sk.className = "skel";
+        sk.innerHTML = `<span>⏳</span><div><b>Take ${"AB"[i]} 正在由 ComposerGPT 編曲 + FluidSynth 渲染 + DDSP 混聲中...</b><div style="font-size:0.76rem;color:var(--muted);">約需 6~15 秒完成 44.1kHz 雙聲道母帶</div></div>`;
+        list.appendChild(sk);
+      }
+
+      const filtered = allTracks.filter(t => {
+        if (feedFilter === "liked" && !t.liked) return false;
+        if (feedFilter === "inst" && t.language !== "instrumental") return false;
+        if (q && !(`${t.title} ${t.prompt} ${t.style_tags} ${(t.instruments||[]).join(" ")}`.toLowerCase().includes(q))) return false;
+        return true;
+      });
+
+      if (!filtered.length && !pendingCount) {
+        list.innerHTML = '<div style="padding:36px;text-align:center;color:var(--muted);">目前沒有歌曲，在左側按 <b>🎵 Create 立即從零創作</b> 吧！</div>';
+        return;
+      }
+
+      const audioEl = document.getElementById("audioEl");
+      filtered.forEach(tr => {
+        const isCurrent = activeTrack && activeTrack.filename === tr.filename;
+        const isPlaying = isCurrent && !audioEl.paused;
+        const card = document.createElement("div");
+        card.className = `song-card ${isCurrent ? "active" : ""} ${isPlaying ? "playing" : ""}`;
+        card.onclick = () => playTrack(tr);
+
+        const stemId = `stem_${tr.filename.replace(/[^a-zA-Z0-9]/g, "_")}`;
+        card.innerHTML = `
+          <div class="cover" style="background:${coverGrad(tr.cover_hue)}">
+            <span>♫</span>
+            <div class="cover-play">${isPlaying ? "⏸" : "▶"}</div>
+          </div>
+          <div>
+            <div class="song-top">
+              <span class="song-name">${tr.title || tr.prompt}</span>
+              <span class="ver-badge">${tr.engine || "studio-v2.5"}</span>
+              <span style="font-size:0.75rem;color:var(--muted);">${fmtTime(tr.duration)} • ${Math.round(tr.bpm || 120)} BPM</span>
+            </div>
+            <div class="song-meta">${tr.style_tags || ""}</div>
+            <div class="song-actions" onclick="event.stopPropagation()">
+              <button class="act-btn" onclick='playTrackByFile("${tr.filename}")'>${isPlaying ? "⏸ 暫停" : "▶ 播放"}</button>
+              <button class="act-btn ${tr.liked ? "liked" : ""}" onclick='toggleLike("${tr.filename}")'>${tr.liked ? "❤️ 已收藏" : "🤍 收藏"}</button>
+              <button class="act-btn" onclick='remixTrack("${tr.filename}")'>↻ Remix</button>
+              <button class="act-btn" onclick='extendTrack("${tr.filename}")'>➕ Extend (+20s)</button>
+              <div class="stem-wrap">
+                <button class="act-btn" onclick='toggleStemMenu("${stemId}")'>🎚 分軌下載 ▾</button>
+                <div class="stem-menu" id="${stemId}">
+                  <a href="/v1/outputs/${encodeURIComponent(tr.filename)}" download="${tr.filename}">🎵 完整混音 WAV</a>
+                  <a href="/v1/stems/${encodeURIComponent(tr.filename)}/vocals" download="vocals_${tr.filename}">🎤 純人聲 Vocals</a>
+                  <a href="/v1/stems/${encodeURIComponent(tr.filename)}/instrumental" download="inst_${tr.filename}">🎸 純伴奏 Kara</a>
+                  <a href="/v1/stems/${encodeURIComponent(tr.filename)}/drums" download="drums_${tr.filename}">🥁 純鼓組 Drums</a>
+                  <a href="/v1/stems/${encodeURIComponent(tr.filename)}/sfx" download="sfx_${tr.filename}">⚡ 純音效 SFX</a>
+                </div>
+              </div>
+              <button class="act-btn" onclick='deleteTrack("${tr.filename}")'>🗑</button>
+            </div>
+          </div>
+        `;
+        list.appendChild(card);
+      });
+    }
+
+    function toggleStemMenu(id) {
+      document.querySelectorAll(".stem-menu").forEach(m => { if (m.id !== id) m.classList.remove("open"); });
+      document.getElementById(id).classList.toggle("open");
+    }
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".stem-wrap")) document.querySelectorAll(".stem-menu").forEach(m => m.classList.remove("open"));
+    });
+
+    function selectInspector(tr, autoplay = false) {
+      activeTrack = tr;
+      document.getElementById("inspCover").style.background = coverGrad(tr.cover_hue);
+      document.getElementById("inspCover").textContent = (tr.title || "Ω").slice(0, 2);
+      document.getElementById("inspTitle").textContent = tr.title || tr.prompt;
+      document.getElementById("inspStyle").textContent = `${tr.style_tags || ""} • Seed ${tr.seed}`;
+
+      const kbox = document.getElementById("karaokeBox");
+      kbox.innerHTML = "";
+      const tl = tr.lyric_timeline && tr.lyric_timeline.length ? tr.lyric_timeline : [{ section: "Lyrics", start_sec: 0, end_sec: tr.duration, lines: [tr.lyrics || "(純音樂)"] }];
+      tl.forEach((sec, idx) => {
+        const div = document.createElement("div");
+        div.className = "k-sec";
+        div.dataset.start = sec.start_sec;
+        div.dataset.end = sec.end_sec;
+        div.innerHTML = `<div class="k-tag">[${sec.section}] ${fmtTime(sec.start_sec)}</div><div class="k-line">${(sec.lines || []).join("\n")}</div>`;
+        div.onclick = () => {
+          const audioEl = document.getElementById("audioEl");
+          if (!activeTrack || activeTrack.filename !== tr.filename || !audioEl.src) playTrack(tr);
+          audioEl.currentTime = Number(sec.start_sec || 0);
+        };
+        kbox.appendChild(div);
+      });
+
+      document.getElementById("pbThumb").style.background = coverGrad(tr.cover_hue);
+      document.getElementById("pbTitle").textContent = tr.title || tr.prompt;
+      document.getElementById("pbSub").textContent = tr.style_tags || "OmniSonic Studio v2.5";
+      const dl = document.getElementById("pbDl");
+      dl.href = `/v1/outputs/${encodeURIComponent(tr.filename)}`;
+      dl.download = tr.filename;
+      dl.style.display = "inline-block";
+
+      if (autoplay) {
+        const audioEl = document.getElementById("audioEl");
+        audioEl.src = `/v1/outputs/${encodeURIComponent(tr.filename)}`;
+        setupVisualizer();
+        if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+        audioEl.play().catch(() => {});
+      }
+      renderFeed();
+    }
+
+    function playTrack(tr) {
+      const audioEl = document.getElementById("audioEl");
+      if (activeTrack && activeTrack.filename === tr.filename && audioEl.src) {
+        if (audioEl.paused) { audioEl.play(); } else { audioEl.pause(); }
+        renderFeed();
+        return;
+      }
+      selectInspector(tr, true);
+    }
+
+    function playTrackByFile(fname) {
+      const tr = allTracks.find(t => t.filename === fname);
+      if (tr) playTrack(tr);
+    }
+
+    function togglePlay() {
+      const audioEl = document.getElementById("audioEl");
+      if (!audioEl.src && allTracks.length > 0) return playTrack(allTracks[0]);
+      if (audioEl.paused) audioEl.play(); else audioEl.pause();
+      renderFeed();
+    }
+    function nextTrack() {
+      if (!allTracks.length) return;
+      const idx = activeTrack ? allTracks.findIndex(t => t.filename === activeTrack.filename) : -1;
+      playTrack(allTracks[(idx + 1) % allTracks.length]);
+    }
+    function prevTrack() {
+      if (!allTracks.length) return;
+      const idx = activeTrack ? allTracks.findIndex(t => t.filename === activeTrack.filename) : 0;
+      playTrack(allTracks[(idx - 1 + allTracks.length) % allTracks.length]);
+    }
+    function toggleLoop() {
+      const audioEl = document.getElementById("audioEl");
+      audioEl.loop = !audioEl.loop;
+      document.getElementById("loopBtn").style.opacity = audioEl.loop ? "1" : "0.5";
+    }
+    function seekAudio(pct) {
+      const audioEl = document.getElementById("audioEl");
+      if (audioEl.duration) audioEl.currentTime = (Number(pct) / 100) * audioEl.duration;
+    }
+
+    async function toggleLike(fname) {
+      await fetch(`/v1/songs/${encodeURIComponent(fname)}/like`, { method: "POST" });
+      await loadHistory();
+    }
+
+    async function deleteTrack(fname) {
+      await fetch(`/v1/songs/${encodeURIComponent(fname)}`, { method: "DELETE" });
+      await loadHistory();
+    }
+
+    function remixTrack(fname) {
+      const tr = allTracks.find(t => t.filename === fname);
+      if (!tr) return;
+      setUiMode("custom");
+      document.getElementById("customTitle").value = `${tr.title} (Remix)`;
+      document.getElementById("customLyrics").value = tr.lyrics || "";
+      document.getElementById("customStyle").value = tr.style_tags || tr.prompt || "";
+      document.getElementById("durationRange").value = Math.min(120, Math.max(12, Math.round(tr.duration || 36)));
+      document.getElementById("durVal").textContent = document.getElementById("durationRange").value + " 秒";
+      switchTab("create");
+    }
+
+    async function extendTrack(fname) {
+      const tr = allTracks.find(t => t.filename === fname);
+      if (!tr) return;
+      const newDur = Math.min(180, Math.round((tr.duration || 36) + 20));
+      await runStudioCreate({
+        ui_mode: "custom",
+        prompt: tr.prompt,
+        title: `${tr.title} (Extended)`,
+        style_tags: tr.style_tags,
+        lyrics: tr.lyrics,
+        instrumental: tr.language === "instrumental",
+        duration: newDur,
+        count: 1,
+        engine_mode: document.getElementById("engineMode").value
+      });
+    }
+
+    async function createSongs() {
+      const count = document.getElementById("abToggle").checked ? 2 : 1;
+      const instrumental = document.getElementById("instrumentalToggle").checked;
+      const duration = Number(document.getElementById("durationRange").value);
+      const engine_mode = document.getElementById("engineMode").value;
+
+      let payload;
+      if (uiMode === "simple") {
+        payload = {
+          ui_mode: "simple",
+          prompt: document.getElementById("simplePrompt").value.trim(),
+          instrumental,
+          duration,
+          count,
+          engine_mode
+        };
+      } else {
+        payload = {
+          ui_mode: "custom",
+          prompt: document.getElementById("customStyle").value.trim(),
+          title: document.getElementById("customTitle").value.trim() || null,
+          style_tags: document.getElementById("customStyle").value.trim(),
+          lyrics: document.getElementById("customLyrics").value.trim() || null,
+          sfx: customSfxList,
+          instrumental,
+          duration,
+          count,
+          engine_mode
+        };
+      }
+      await runStudioCreate(payload);
+    }
+
+    async function runStudioCreate(payload) {
+      const btn = document.getElementById("createBtn");
+      btn.disabled = true;
+      btn.textContent = "⏳ AI 作曲與母帶渲染中...";
+      switchTab("create");
+      renderFeed(payload.count || 2);
+      try {
+        const resp = await fetch("/v1/studio/create", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        if (!resp.ok) throw new Error(await resp.text());
+        const data = await resp.json();
+        await loadHistory();
+        if (data.tracks && data.tracks.length > 0) {
+          selectInspector(data.tracks[0], true);
+        }
+      } catch (err) {
+        alert("生成失敗：" + err.message);
+        renderFeed(0);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🎵 Create 立即從零創作";
+      }
+    }
+
     function setupVisualizer() {
       if (audioCtx) return;
-      const audioEl = document.getElementById("player");
+      const audioEl = document.getElementById("audioEl");
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 128;
+      analyser.fftSize = 64;
       sourceNode = audioCtx.createMediaElementSource(audioEl);
       sourceNode.connect(analyser);
       analyser.connect(audioCtx.destination);
-
       const canvas = document.getElementById("viz");
       const ctx = canvas.getContext("2d");
       const buf = new Uint8Array(analyser.frequencyBinCount);
-
       function draw() {
         requestAnimationFrame(draw);
         analyser.getByteFrequencyData(buf);
-        ctx.fillStyle = "#05070e";
+        ctx.fillStyle = "#07080e";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        const bw = (canvas.width / buf.length) * 1.4;
+        const bw = canvas.width / buf.length;
         for (let i = 0; i < buf.length; i++) {
-          const h = (buf[i] / 255) * (canvas.height - 10);
-          const grad = ctx.createLinearGradient(0, canvas.height, 0, canvas.height - h);
-          grad.addColorStop(0, "#7c5cff");
-          grad.addColorStop(0.6, "#00e5ff");
-          grad.addColorStop(1, "#ff3e9d");
-          ctx.fillStyle = grad;
-          ctx.fillRect(i * (bw + 2), canvas.height - h, bw, h);
+          const h = (buf[i] / 255) * (canvas.height - 4);
+          ctx.fillStyle = i % 2 === 0 ? "#a855f7" : "#06b6d4";
+          ctx.fillRect(i * bw, canvas.height - h, Math.max(2, bw - 2), h);
         }
       }
       draw();
     }
 
-    function playTrackUrl(url, meta) {
-      const player = document.getElementById("player");
-      const dl = document.getElementById("dlLink");
-      player.src = url;
-      dl.href = url;
-      dl.download = meta.filename || "omnisonic_song.wav";
-      dl.style.display = "inline-block";
-      document.getElementById("nowPlayingMeta").innerHTML =
-        `<b>${meta.prompt || "已載入音軌"}</b><br/>語種: ${meta.language || "-"} | 唱腔: ${meta.vocal_style || "-"} | 樂器: ${(meta.instruments||[]).join(", ") || "-"} | 音效: ${(meta.sfx||[]).join(", ") || "無"}`;
-      setupVisualizer();
-      if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
-      player.play().catch(() => {});
-    }
+    const audioEl = document.getElementById("audioEl");
+    audioEl.addEventListener("play", () => { document.getElementById("pbPlayBtn").textContent = "⏸"; renderFeed(); });
+    audioEl.addEventListener("pause", () => { document.getElementById("pbPlayBtn").textContent = "▶"; renderFeed(); });
+    audioEl.addEventListener("ended", () => nextTrack());
+    audioEl.addEventListener("timeupdate", () => {
+      const cur = audioEl.currentTime || 0;
+      const dur = audioEl.duration || 0;
+      document.getElementById("pbCur").textContent = fmtTime(cur);
+      document.getElementById("pbDur").textContent = fmtTime(dur);
+      if (dur > 0) document.getElementById("pbSeek").value = (cur / dur) * 100;
 
-    async function generateSong() {
-      const btn = document.getElementById("genBtn");
-      const timer = document.getElementById("statusTimer");
-      const prompt = document.getElementById("prompt").value.trim();
-      if (!prompt) return alert("請先輸入歌曲描述！");
+      document.querySelectorAll(".k-sec").forEach(el => {
+        const s = Number(el.dataset.start), e = Number(el.dataset.end);
+        const active = cur >= s && cur < e;
+        el.classList.toggle("now", active);
+      });
+    });
 
-      const sfxText = document.getElementById("sfxInput").value.trim();
-      const sfxList = [...selectedSfx];
-      if (sfxText) sfxText.split(",").map(s => s.trim()).filter(Boolean).forEach(s => sfxList.push(s));
-
-      const body = {
-        prompt,
-        duration: Number(document.getElementById("duration").value),
-        mode: "studio"
-      };
-      const lyr = document.getElementById("lyrics").value.trim();
-      const lang = document.getElementById("language").value;
-      const voc = document.getElementById("vocalStyle").value;
-      const bpm = document.getElementById("bpm").value;
-      const seed = document.getElementById("seed").value;
-      if (lyr) body.lyrics = lyr;
-      if (lang) body.language = lang;
-      if (voc) body.vocal_style = voc;
-      if (selectedInst.size) body.instruments = [...selectedInst];
-      if (sfxList.length) body.sfx = sfxList;
-      if (bpm) body.bpm = Number(bpm);
-      if (seed) body.seed = Number(seed);
-
-      btn.disabled = true;
-      const t0 = performance.now();
-      const iv = setInterval(() => {
-        timer.textContent = `編曲與母帶渲染中 ${((performance.now() - t0) / 1000).toFixed(1)}s...`;
-      }, 100);
-
-      try {
-        const resp = await fetch("/v1/generate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body)
-        });
-        if (!resp.ok) {
-          const err = await resp.text();
-          throw new Error(err);
-        }
-        const blob = await resp.blob();
-        const objUrl = URL.createObjectURL(blob);
-        const meta = {
-          prompt,
-          filename: resp.headers.get("X-OmniSonic-Filename") || "omnisonic_song.wav",
-          language: resp.headers.get("X-OmniSonic-Parsed-Lang"),
-          vocal_style: resp.headers.get("X-OmniSonic-Parsed-Vocal"),
-          instruments: (resp.headers.get("X-OmniSonic-Parsed-Inst") || "").split(",").filter(Boolean),
-          sfx: (resp.headers.get("X-OmniSonic-Parsed-SFX") || "").split(",").filter(Boolean),
-        };
-        playTrackUrl(objUrl, meta);
-        timer.textContent = `完成 (${((performance.now() - t0) / 1000).toFixed(1)}s)`;
-        loadHistory();
-      } catch (err) {
-        alert("生成失敗：" + err.message);
-        timer.textContent = "生成失敗";
-      } finally {
-        clearInterval(iv);
-        btn.disabled = false;
-      }
-    }
-
-    renderChips();
-    loadMeta();
+    initStaticChips();
+    renderSfxPills();
+    loadHealth();
     loadHistory();
   </script>
 </body>
