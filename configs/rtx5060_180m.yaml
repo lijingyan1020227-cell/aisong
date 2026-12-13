@@ -45,15 +45,15 @@ train:
   weight_decay: 0.02
   grad_clip: 1.0
   warmup_steps: 200
-  disc_start_step: 1500
-  batch_size_per_gpu: 2
+  disc_start_step: 1080
+  batch_size_per_gpu: 1
   grad_accum_steps: 4
-  vae_segment_sec: 3.0
-  dit_segment_sec: 16.0
+  vae_segment_sec: 2.0
+  dit_segment_sec: 10.0
   cfg_drop_all: 0.10
   cfg_drop_lyrics: 0.10
   cfg_drop_timeline: 0.10
-  save_every_steps: 200
+  save_every_steps: 100
   sample_every_steps: 500
   max_vae_steps: 25000
   max_dit_steps: 80000

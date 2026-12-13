@@ -116,6 +116,7 @@ class _ModelEngine:
         self.raw_dit_loaded = False
         self.composer_loaded = False
         self.vocal_ddsp_loaded = False
+        self.sing_timbre_loaded = False
         self.sf2_loaded = False
         self._vae_mtime = 0
         self._dit_mtime = 0
@@ -182,10 +183,12 @@ class _ModelEngine:
                 vocal_ddsp.load_state_dict(safetensors_load(str(voc_path)), strict=False)
                 voc_ok = True
 
-            self.composer = composer.to(self.device).eval()
+            # Keep ComposerGPT on CPU (~2s step-by-step KV decode, zero WDDM sync overhead & frees GPU for training)
+            self.composer = composer.to("cpu").eval()
             self.vocal_ddsp = vocal_ddsp.to(self.device).eval()
             self.composer_loaded = comp_ok
             self.vocal_ddsp_loaded = voc_ok
+            self.sing_timbre_loaded = (self.ckpt_dir / "sing_timbre_net.safetensors").exists()
             fs_exe, sf_path = find_fluidsynth_and_soundfont()
             self.sf2_loaded = (fs_exe is not None) and (sf_path is not None)
 
@@ -198,6 +201,7 @@ class _ModelEngine:
                 "weights_loaded": self.weights_loaded,
                 "composer_loaded": comp_ok,
                 "vocal_ddsp_loaded": voc_ok,
+                "sing_timbre_loaded": self.sing_timbre_loaded,
                 "sf2_loaded": self.sf2_loaded,
                 "raw_dit_loaded": loaded,
                 "device": str(self.device),
@@ -363,6 +367,7 @@ def health() -> dict[str, Any]:
         "weights_loaded": eng.weights_loaded,
         "composer_loaded": eng.composer_loaded,
         "vocal_ddsp_loaded": eng.vocal_ddsp_loaded,
+        "sing_timbre_loaded": eng.sing_timbre_loaded,
         "sf2_loaded": eng.sf2_loaded,
         "raw_dit_loaded": eng.raw_dit_loaded,
         "device": str(eng.device),
@@ -370,6 +375,41 @@ def health() -> dict[str, Any]:
         "param_count_stage2_est": est["stage2_total_est"],
         "allow_untrained_smoke": os.environ.get("ALLOW_UNTRAINED_SMOKE", "0") == "1",
     }
+
+
+@app.get("/v1/training/status")
+def training_status() -> dict[str, Any]:
+    eng = get_engine()
+    status_p = eng.ckpt_dir.parent / "training_status.json"
+    if not status_p.exists():
+        status_p = Path("checkpoints/training_status.json")
+    data: dict[str, Any] = {
+        "active_daemon": False,
+        "active_stage": "ready",
+        "updated_at": int(time.time()),
+        "models": {},
+    }
+    if status_p.exists():
+        try:
+            data = json.loads(status_p.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+    def _ckpt_meta(fname: str) -> dict[str, Any]:
+        p = eng.ckpt_dir / fname
+        if not p.exists():
+            return {"present": False, "mb": 0.0, "updated_at": 0}
+        st = p.stat()
+        return {"present": True, "mb": round(st.st_size / (1024 * 1024), 2), "updated_at": int(st.st_mtime)}
+
+    models = data.setdefault("models", {})
+    models.setdefault("composer_gpt", {}).update({"name": "ComposerGPT (26M Symbolic Transformer)", "paradigm": "SFT + Real-Melody Distillation + GRPO RL", "checkpoint": _ckpt_meta("composer_gpt.safetensors")})
+    models.setdefault("sing_timbre_net", {}).update({"name": "OmniSingTimbreNet (3.5M Spectral GAN)", "paradigm": "Paired STFT + PatchGAN Adversarial", "checkpoint": _ckpt_meta("sing_timbre_net.safetensors")})
+    models.setdefault("vocal_ddsp", {}).update({"name": "OmniVocalDDSP (Harmonic + Breath Synth)", "paradigm": "Real-Waveform Multi-Res STFT + KL", "checkpoint": _ckpt_meta("vocal_ddsp.safetensors")})
+    models.setdefault("snake_vae", {}).update({"name": "SnakeAudioVAE (MPD + MRD Hi-Fi Codec)", "paradigm": "44.1kHz Stereo + Adversarial GAN", "checkpoint": _ckpt_meta("vae.safetensors")})
+    models.setdefault("flow_dit", {}).update({"name": "OmniSonicFlowDiT (196M Raw Waveform DiT)", "paradigm": "1-Rectified Flow Matching (CFG)", "checkpoint": _ckpt_meta("flow_dit_ema.safetensors")})
+    data["gpu"] = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
+    return data
 
 
 @app.get("/v1/taxonomy")

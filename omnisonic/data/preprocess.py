@@ -158,8 +158,11 @@ def preprocess_to_shards(
 
         meta_path = audio_path.with_suffix(".json")
         meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
-        bpm, key_semitone, key_name = _estimate_bpm_and_key(wav)
         meta.setdefault("domain", "songs")
+        if meta.get("domain") == "sfx":
+            bpm, key_semitone, key_name = 120.0, 0, "C:maj"
+        else:
+            bpm, key_semitone, key_name = _estimate_bpm_and_key(wav)
         meta["bpm"] = round(bpm, 2)
         meta["key_semitone"] = key_semitone
         meta["key_name"] = key_name

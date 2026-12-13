@@ -41,7 +41,7 @@ from omnisonic.models.flow_dit import SwiGLU, _rope_with_positions
 
 
 class _CausalBlock(nn.Module):
-    def __init__(self, d_model: int, n_heads: int) -> None:
+    def __init__(self, d_model: int, n_heads: int, max_rope_len: int = 1024) -> None:
         super().__init__()
         self.n_heads = n_heads
         self.head_dim = d_model // n_heads
@@ -53,6 +53,25 @@ class _CausalBlock(nn.Module):
         self.norm2 = RMSNorm(d_model)
         mlp_h = ((int(round(d_model * 2.6667)) + 63) // 64) * 64
         self.mlp = SwiGLU(d_model, mlp_h)
+
+        half = self.head_dim // 2
+        inv_freq = 1.0 / (10000.0 ** (torch.arange(0, half, dtype=torch.float32) / max(1, half)))
+        pos = torch.arange(max_rope_len, dtype=torch.float32)
+        freqs = torch.outer(pos, inv_freq)
+        self.register_buffer("cos_table", freqs.cos(), persistent=False)
+        self.register_buffer("sin_table", freqs.sin(), persistent=False)
+
+    def _apply_rope(self, x: torch.Tensor, pos_offset: int) -> torch.Tensor:
+        s = x.shape[2]
+        end_pos = pos_offset + s
+        if end_pos <= self.cos_table.shape[0]:
+            half = self.head_dim // 2
+            cos = self.cos_table[pos_offset:end_pos].unsqueeze(0).unsqueeze(0).to(x.dtype)
+            sin = self.sin_table[pos_offset:end_pos].unsqueeze(0).unsqueeze(0).to(x.dtype)
+            x1, x2 = x[..., :half], x[..., half : half * 2]
+            return torch.cat([x1 * cos - x2 * sin, x1 * sin + x2 * cos], dim=-1)
+        pos = torch.arange(pos_offset, end_pos, device=x.device, dtype=torch.float32)
+        return _rope_with_positions(x, pos)
 
     def forward_step(
         self,
@@ -67,9 +86,8 @@ class _CausalBlock(nn.Module):
         q = self.q_norm(q).transpose(1, 2)
         k = self.k_norm(k).transpose(1, 2)
         v = v.transpose(1, 2)
-        pos = torch.arange(pos_offset, pos_offset + s, device=x.device, dtype=torch.float32)
-        q = _rope_with_positions(q, pos)
-        k = _rope_with_positions(k, pos)
+        q = self._apply_rope(q, pos_offset)
+        k = self._apply_rope(k, pos_offset)
         if kv_cache is not None:
             k_buf, v_buf = kv_cache
             end_pos = pos_offset + s
@@ -222,6 +240,53 @@ class ComposerGPT(nn.Module):
             if tok == EOS_ID:
                 break
         return seq
+
+    @torch.no_grad()
+    def generate_tokens_batch(
+        self,
+        prompts: torch.Tensor,  # [B, P]
+        max_new_tokens: int = 360,
+        temperature: float = 0.90,
+        top_p: float = 0.92,
+    ) -> torch.Tensor:
+        """Pure-GPU batched KV-cache rollout [B, P + max_new_tokens] for fast GRPO RL rollouts."""
+        device = next(self.parameters()).device
+        dtype = next(self.parameters()).dtype
+        prompts = prompts.to(device)
+        b, p_len = prompts.shape
+        max_seq = p_len + max_new_tokens + 2
+        kv_caches = [
+            (
+                torch.empty(b, blk.n_heads, max_seq, blk.head_dim, device=device, dtype=dtype),
+                torch.empty(b, blk.n_heads, max_seq, blk.head_dim, device=device, dtype=dtype),
+            )
+            for blk in self.blocks
+        ]
+        out_tokens = torch.empty((b, p_len + max_new_tokens), dtype=torch.long, device=device)
+        out_tokens[:, :p_len] = prompts
+
+        logits_seq, kv_caches = self.forward_with_cache(prompts, kv_caches=kv_caches, pos_offset=0)
+        logits = logits_seq[:, -1, :].float()
+        pos_offset = p_len
+        next_inp: torch.Tensor | None = None
+
+        for step in range(max_new_tokens):
+            if step > 0 and next_inp is not None:
+                logits_seq, kv_caches = self.forward_with_cache(next_inp, kv_caches=kv_caches, pos_offset=pos_offset)
+                logits = logits_seq[:, -1, :].float()
+                pos_offset += 1
+            probs = F.softmax(logits / max(0.2, temperature), dim=-1)
+            sorted_p, sorted_idx = torch.sort(probs, dim=-1, descending=True)
+            cdf = torch.cumsum(sorted_p, dim=-1)
+            keep = cdf <= top_p
+            keep[:, 0] = True
+            filtered_p = torch.where(keep, sorted_p, torch.zeros_like(sorted_p))
+            filtered_p = filtered_p / filtered_p.sum(dim=-1, keepdim=True).clamp(min=1e-8)
+            choice = torch.multinomial(filtered_p, 1)
+            next_inp = torch.gather(sorted_idx, 1, choice)  # [B, 1]
+            out_tokens[:, p_len + step] = next_inp.squeeze(1)
+
+        return out_tokens
 
 
 def _infer_genre_and_scale(spec: ParsedSongSpec) -> tuple[str, str]:

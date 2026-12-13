@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import math
 import random
 from dataclasses import dataclass, field
+from pathlib import Path
 
 # Fixed compact symbolic vocabulary (VOCAB_SIZE = 256)
 VOCAB_SIZE = 256
@@ -151,6 +154,77 @@ def _snap_to_scale(midi: int, root_pc: int, scale_intervals: tuple[int, ...]) ->
     return max(24, min(108, best))
 
 
+_REAL_MOTIFS_CACHE: list[list[tuple[int, int, int]]] | None = None
+
+
+def load_real_vocal_melody_motifs() -> list[list[tuple[int, int, int]]]:
+    """Extracts & caches real human sung (interval_step, pos_16th, dur_16th) motifs from real_vocals/*.wav."""
+    global _REAL_MOTIFS_CACHE
+    if _REAL_MOTIFS_CACHE is not None:
+        return _REAL_MOTIFS_CACHE
+
+    cache_p = Path("data_cache/real_melody_motifs.json")
+    if cache_p.exists():
+        try:
+            data = json.loads(cache_p.read_text(encoding="utf-8"))
+            if isinstance(data, list) and len(data) >= 4:
+                _REAL_MOTIFS_CACHE = [[tuple(x) for x in m] for m in data]
+                return _REAL_MOTIFS_CACHE
+        except Exception:
+            pass
+
+    motifs: list[list[tuple[int, int, int]]] = []
+    real_dir = Path("data_cache/raw/normalized/real_vocals")
+    if real_dir.exists():
+        try:
+            import numpy as np
+            import pyworld as pw
+            import soundfile as sf
+
+            for wav_p in sorted(real_dir.glob("*.wav"))[:20]:
+                arr, sr = sf.read(str(wav_p), dtype="float64")
+                if arr.ndim == 2:
+                    arr = arr.mean(axis=-1)
+                if len(arr) < sr * 2:
+                    continue
+                seg = np.ascontiguousarray(arr[: sr * 8], dtype=np.float64)
+                f0, t_ax = pw.dio(seg, int(sr), frame_period=20.0, f0_floor=90.0, f0_ceil=760.0)
+                voiced = f0 > 85.0
+                if voiced.mean() < 0.25:
+                    continue
+                midi_seq = np.where(voiced, np.round(69.0 + 12.0 * np.log2(np.maximum(80.0, f0) / 440.0)), -1).astype(np.int64)
+                # Quantize into 16th-note phrase motifs across ~2s windows
+                step_frames = max(2, int(round(0.125 / 0.020)))  # ~125ms per 16th note
+                sampled = [int(midi_seq[i]) for i in range(0, len(midi_seq), step_frames)]
+                cur_m: list[tuple[int, int, int]] = []
+                base_p = 0
+                p16 = 0
+                for m_p in sampled:
+                    if m_p > 0:
+                        if not cur_m:
+                            base_p = m_p
+                            cur_m.append((0, p16 % 16, 2))
+                        else:
+                            iv = max(-7, min(9, m_p - base_p))
+                            if iv != cur_m[-1][0] or (p16 - cur_m[-1][1]) >= 2:
+                                cur_m.append((iv, p16 % 16, 2))
+                        if len(cur_m) >= 5:
+                            motifs.append(cur_m)
+                            cur_m = []
+                            p16 = 0
+                    p16 += 1
+                if len(motifs) >= 24:
+                    break
+        except Exception:
+            pass
+
+    if motifs:
+        cache_p.parent.mkdir(parents=True, exist_ok=True)
+        cache_p.write_text(json.dumps(motifs), encoding="utf-8")
+    _REAL_MOTIFS_CACHE = motifs
+    return motifs
+
+
 def generate_training_song_tokens(rng: random.Random | None = None, max_len: int = 1024) -> list[int]:
     r = rng or random
     genre = r.choice(GENRES)
@@ -165,6 +239,8 @@ def generate_training_song_tokens(rng: random.Random | None = None, max_len: int
     bpm = r.choice([76, 92, 118, 128, 140, 152])
     prog = r.choice(_GENRE_PROGRESSIONS[genre])
     scale_iv = SCALES[scale]
+    real_motifs = load_real_vocal_melody_motifs()
+    chosen_real_motif = r.choice(real_motifs) if (real_motifs and r.random() < 0.35) else None
 
     toks: list[int] = [
         BOS_ID,
@@ -187,39 +263,48 @@ def generate_training_song_tokens(rng: random.Random | None = None, max_len: int
     bar_idx = 0
     for sec_name, n_bars in arc:
         toks.append(section_token(sec_name))
-        for _ in range(n_bars):
+        for sec_local_bar in range(n_bars):
             cname = prog[bar_idx % len(prog)]
             triad = CHORD_TRIADS[cname]
             toks.append(BAR_ID)
             toks.append(chord_token(cname))
 
-            # 1. Vocal track (active ONLY in Verse, PreChorus, Chorus — Call-Response-Climb-Cadence!)
+            # 1. Vocal track (active ONLY in Verse, PreChorus, Chorus — Call-Response-Climb-Cadence + real motifs!)
             if sec_name in ("Verse", "PreChorus", "Chorus"):
                 toks.append(track_token("vocal"))
                 base_oct = 64 if sec_name == "Chorus" else 60
                 vel_v = 7 if sec_name == "Chorus" else 5
                 if sec_name == "Verse":
-                    # Varied melodic phrasing with breath space at end of phrase (pos 10..15 open for guitar/guzheng fill)
                     patterns = [
                         [(0, 2), (2, 2), (4, 3), (7, 3)],
                         [(0, 3), (3, 1), (4, 2), (6, 4)],
                         [(0, 2), (2, 4), (6, 2), (8, 3)],
+                        [(2, 2), (4, 2), (6, 2), (8, 2)],
+                        [(0, 2), (3, 2), (5, 2), (7, 3)],
                     ]
                 elif sec_name == "PreChorus":
                     patterns = [
                         [(0, 2), (2, 2), (4, 2), (6, 2), (8, 4)],
                         [(0, 3), (3, 3), (6, 2), (8, 2), (10, 4)],
+                        [(0, 2), (2, 2), (4, 3), (7, 3), (10, 4)],
                     ]
                 else:
-                    # Soaring Chorus hook across full bar
+                    # Soaring Chorus hook with 5th/6th leaps & sustained cadence
                     patterns = [
                         [(0, 3), (3, 3), (6, 2), (8, 2), (10, 2), (12, 4)],
                         [(0, 2), (2, 2), (4, 4), (8, 2), (10, 2), (12, 4)],
+                        [(0, 4), (4, 2), (6, 2), (8, 4), (12, 4)],
+                        [(0, 2), (3, 3), (6, 3), (9, 3), (12, 4)],
                     ]
-                pat = patterns[bar_idx % len(patterns)]
+                pat = patterns[(bar_idx + r.randint(0, 1)) % len(patterns)]
                 for idx_p, (pos, dur) in enumerate(pat):
+                    if chosen_real_motif is not None and idx_p < len(chosen_real_motif):
+                        iv_step = chosen_real_motif[idx_p][0]
+                    else:
+                        leap = 7 if (sec_name == "Chorus" and idx_p == 2) else 0
+                        iv_step = triad[idx_p % 3] + leap
                     climb = (idx_p % 4) * 2 if sec_name == "Chorus" else (idx_p % 3)
-                    raw_pitch = base_oct + root_pc + triad[idx_p % 3] + climb + (motif_offsets[idx_p % 4] if sec_name == "Chorus" else 0)
+                    raw_pitch = base_oct + root_pc + iv_step + climb + (motif_offsets[idx_p % 4] if sec_name == "Chorus" else 0)
                     while raw_pitch > 76:
                         raw_pitch -= 12
                     while raw_pitch < 57:
@@ -228,20 +313,20 @@ def generate_training_song_tokens(rng: random.Random | None = None, max_len: int
                     pitch = max(57, min(76, pitch))
                     toks.extend([POS_OFFSET + pos, NOTE_OFFSET + pitch, DUR_OFFSET + (dur - 1), VEL_OFFSET + vel_v])
 
-            # 2. Lead 1 (Electric guitar / Guzheng / Piano: full hook in Intro/Outro, breath-gap fills in Verse!)
+            # 2. Lead 1 (Electric guitar / Guzheng / Piano: arpeggiated Intro/Outro, breath-gap response fills in Verse!)
             toks.append(track_token("lead1"))
             if sec_name in ("Intro", "Outro"):
-                lead_pos = [0, 2, 4, 6, 8, 10, 12, 14] if genre in ("ancient_cn", "anime_rock") else [0, 4, 8, 12]
+                lead_pos = [0, 2, 4, 6, 8, 10, 12, 14] if genre in ("ancient_cn", "anime_rock", "pop") else [0, 4, 8, 12]
                 oct_l = 67
             elif sec_name == "Verse":
-                # Only call-and-response fills in the vocal breath gap (pos 10..14) so singer stays clear!
                 lead_pos = [10, 12, 14]
                 oct_l = 60
             else:
-                lead_pos = [0, 4, 8, 12]
+                lead_pos = [0, 2, 4, 6, 8, 10, 12, 14] if (sec_name == "Chorus" and genre in ("ancient_cn", "anime_rock")) else [0, 4, 8, 12]
                 oct_l = 72 if sec_name == "Chorus" else 62
             for idx_p, pos in enumerate(lead_pos):
-                pitch = _snap_to_scale(oct_l + root_pc + triad[idx_p % 3], root_pc, scale_iv)
+                arp_jump = 12 if (len(lead_pos) == 8 and idx_p % 4 == 3) else 0
+                pitch = _snap_to_scale(oct_l + root_pc + triad[idx_p % 3] + arp_jump, root_pc, scale_iv)
                 dur = 2 if len(lead_pos) != 4 else 4
                 vel_l = 5 if sec_name in ("Intro", "Chorus") else 3
                 toks.extend([POS_OFFSET + pos, NOTE_OFFSET + pitch, DUR_OFFSET + (dur - 1), VEL_OFFSET + vel_l])
@@ -253,21 +338,25 @@ def generate_training_song_tokens(rng: random.Random | None = None, max_len: int
                     pitch = _snap_to_scale(55 + root_pc + triad[(idx_p + 1) % 3], root_pc, scale_iv)
                     toks.extend([POS_OFFSET + pos, NOTE_OFFSET + pitch, DUR_OFFSET + 7, VEL_OFFSET + (5 if sec_name == "Chorus" else 3)])
 
-            # 4. Chords (Power chords / Piano / Pad)
+            # 4. Chords (PreChorus stop-time break on final bar beats 3-4 before Chorus drop!)
             toks.append(track_token("chords"))
-            chord_pos = [0, 4, 8, 12] if sec_name == "Chorus" and genre in ("rock", "anime_rock") else [0, 8]
+            if sec_name == "PreChorus" and sec_local_bar == n_bars - 1:
+                chord_pos = [0, 4]
+            else:
+                chord_pos = [0, 4, 8, 12] if sec_name == "Chorus" and genre in ("rock", "anime_rock") else [0, 8]
             for pos in chord_pos:
                 for iv in triad:
                     pitch = max(48, min(76, 48 + root_pc + iv))
-                    dur = 4 if len(chord_pos) == 4 else 8
+                    dur = 4 if len(chord_pos) == 4 or sec_name == "PreChorus" else 8
                     toks.extend([POS_OFFSET + pos, NOTE_OFFSET + pitch, DUR_OFFSET + (dur - 1), VEL_OFFSET + (6 if sec_name == "Chorus" else 4)])
 
-            # 5. Bass
+            # 5. Bass (walking/octave groove in Chorus & Pop/EDM)
             toks.append(track_token("bass"))
             bass_root = 36 + ((root_pc + triad[0]) % 12)
             bass_pos = [0, 2, 4, 6, 8, 10, 12, 14] if sec_name == "Chorus" and genre in ("rock", "anime_rock", "edm") else [0, 6, 8, 12]
-            for pos in bass_pos:
-                toks.extend([POS_OFFSET + pos, NOTE_OFFSET + bass_root, DUR_OFFSET + 1, VEL_OFFSET + (6 if sec_name == "Chorus" else 4)])
+            for idx_b, pos in enumerate(bass_pos):
+                b_pitch = bass_root + (12 if (len(bass_pos) == 8 and idx_b % 2 == 1 and genre == "edm") else 0)
+                toks.extend([POS_OFFSET + pos, NOTE_OFFSET + b_pitch, DUR_OFFSET + 1, VEL_OFFSET + (6 if sec_name == "Chorus" else 4)])
 
             # 6. Drums (GM MIDI: 36=Kick, 38=Snare, 42=ClosedHat, 46=OpenHat, 49=Crash, 45=Tom)
             toks.append(track_token("drums"))
@@ -275,8 +364,8 @@ def generate_training_song_tokens(rng: random.Random | None = None, max_len: int
                 for pos in [0, 8]:
                     toks.extend([POS_OFFSET + pos, NOTE_OFFSET + 42, DUR_OFFSET + 1, VEL_OFFSET + 3])
             elif sec_name == "PreChorus":
-                # 16th-note snare build-up!
-                for pos in [0, 4, 8, 10, 12, 13, 14, 15]:
+                # PreChorus stop-time tension: snare build on beats 1-3 then dramatic breath stop at beat 4 before Chorus drop!
+                for pos in [0, 4, 8, 10, 11]:
                     drum_n = 38 if pos >= 8 else 36
                     toks.extend([POS_OFFSET + pos, NOTE_OFFSET + drum_n, DUR_OFFSET + 0, VEL_OFFSET + min(7, 3 + pos // 3)])
             elif sec_name == "Outro":
@@ -285,7 +374,8 @@ def generate_training_song_tokens(rng: random.Random | None = None, max_len: int
             else:
                 if sec_name == "Chorus":
                     toks.extend([POS_OFFSET + 0, NOTE_OFFSET + 49, DUR_OFFSET + 3, VEL_OFFSET + 7])
-                for pos in [0, 6, 8]:
+                kick_pat = [0, 3, 6, 8, 10] if genre in ("anime_rock", "rock") and sec_name == "Chorus" else [0, 6, 8]
+                for pos in kick_pat:
                     toks.extend([POS_OFFSET + pos, NOTE_OFFSET + 36, DUR_OFFSET + 1, VEL_OFFSET + 6])
                 for pos in [4, 12]:
                     toks.extend([POS_OFFSET + pos, NOTE_OFFSET + 38, DUR_OFFSET + 1, VEL_OFFSET + 6])

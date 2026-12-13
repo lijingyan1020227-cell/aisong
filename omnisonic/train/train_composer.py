@@ -9,6 +9,7 @@ from pathlib import Path
 
 import torch
 import torch.nn.functional as F
+from safetensors.torch import load_file as safetensors_load
 from safetensors.torch import save_file as safetensors_save
 
 from omnisonic.data.symbolic_corpus import PAD_ID, generate_training_song_tokens
@@ -25,9 +26,10 @@ def _sample_batch(batch_size: int, max_len: int = 768) -> tuple[torch.Tensor, to
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train ComposerGPT from scratch")
-    parser.add_argument("--steps", type=int, default=1200)
-    parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--steps", type=int, default=1500)
+    parser.add_argument("--batch-size", type=int, default=24)
     parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--resume", action="store_true")
     parser.add_argument("--out", type=Path, default=Path("checkpoints/production/composer_gpt.safetensors"))
     args = parser.parse_args()
 
@@ -36,6 +38,9 @@ def main() -> None:
     amp_dtype = torch.bfloat16 if use_bf16 else torch.float32
 
     model = ComposerGPT().to(device)
+    if args.resume and args.out.exists():
+        model.load_state_dict(safetensors_load(str(args.out)), strict=False)
+        print(f"[composer_gpt] Resumed weights from {args.out}", flush=True)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"[composer_gpt] Training {n_params:,} params on {device} ({args.steps} steps)...", flush=True)
 

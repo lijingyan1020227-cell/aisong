@@ -398,10 +398,16 @@
       </div>
 
       <div id="viewTrc" style="display:none;">
-        <div class="feed-header"><h2 class="feed-title">🚀 免費 32~64 顆 Google TPU 超算訓練路線</h2></div>
+        <div class="feed-header">
+          <h2 class="feed-title">🚀 多範式從零自訓中心 & Google TPU 超算路線</h2>
+          <button class="pill-btn" type="button" onclick="loadTrainingStatus()">🔄 刷新訓練進度</button>
+        </div>
+        <div id="trainTelemetryBox" style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:16px;margin-bottom:14px;line-height:1.65;font-size:0.88rem;color:#cbd5e1;">
+          正在載入 5 大自研模型即時訓練狀態...
+        </div>
         <div style="background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px;line-height:1.7;font-size:0.9rem;color:#cbd5e1;">
-          <p>本機 RTX 5060 目前以 <b>100% 零外部模型權重</b> 的 <code>ComposerGPT + FluidR3 無損音源庫 + OmniVocalDDSP</code> 引擎運作。</p>
-          <p>若要讓 <b>純端到端波形大模型（3.1B 參數）</b> 透過 <code>$0</code> 免費算力練出商業級真人中文/日文歌詞直唱能力，本專案已內建完整 Google TRC（TPU Research Cloud）套件：</p>
+          <p>本機 RTX 5060 目前以 <b>100% 零外部模型權重</b> 的多範式架構（<b>SFT + GRPO 強化學習 + GAN 對抗式音色濾波 + 多尺度 STFT 波形訓練 + Rectified Flow</b>）持續精進。</p>
+          <p>若要讓 <b>純端到端波形大模型（3.1B 參數）</b> 透過 <code>$0</code> 免費算力練出商業級真人全曲直唱能力，本專案已內建完整 Google TRC（TPU Research Cloud）套件：</p>
           <ul>
             <li>組態檔：<code>configs/ultra_3b_tpu.yaml</code>（3.1B OmniSonicFlowDiT）</li>
             <li>XLA 訓練器：<code>omnisonic/train/train_tpu_xla.py</code></li>
@@ -935,10 +941,41 @@
       });
     });
 
+    async function loadTrainingStatus() {
+      const box = document.getElementById("trainTelemetryBox");
+      if (!box) return;
+      try {
+        const res = await fetch("/v1/training/status");
+        const d = await res.json();
+        const models = d.models || {};
+        const cards = Object.entries(models).map(([k, m]) => {
+          const ck = m.checkpoint || {};
+          const stepTxt = m.step ? `Step ${m.step}${m.target_steps ? " / " + m.target_steps : ""}` : (ck.present ? "已促進上線" : "待訓練");
+          const metricTxt = m.last_metric ? ` • ${m.last_metric}` : "";
+          const badge = ck.present ? `<span style="color:#34d399;font-weight:700;">● ${ck.mb} MB</span>` : `<span style="color:#fbbf24;">○ 尚未寫入</span>`;
+          return `<div style="background:rgba(15,23,42,0.75);border:1px solid var(--border);border-radius:10px;padding:10px 12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <b style="color:#f8fafc;">${m.name || k}</b>${badge}
+            </div>
+            <div style="font-size:0.78rem;color:#94a3b8;margin-top:3px;">範式：${m.paradigm || "-"}</div>
+            <div style="font-size:0.78rem;color:#38bdf8;margin-top:3px;">進度：${stepTxt}${metricTxt}</div>
+          </div>`;
+        }).join("");
+        box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <span><b>GPU：</b>${d.gpu || "cuda"} • <b>背景自訓：</b>${d.active_daemon ? "🟢 持續訓練中 (" + (d.active_stage || "") + ")" : "⚪ 就緒 (" + (d.active_stage || "idle") + ")"}</span>
+          <span style="font-size:0.78rem;color:#94a3b8;">每 5 秒自動更新</span>
+        </div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;">${cards}</div>`;
+      } catch (e) {
+        box.textContent = "無法讀取訓練遙測狀態：" + e;
+      }
+    }
+
     initStaticChips();
     renderSfxPills();
     loadHealth();
     loadHistory();
+    loadTrainingStatus();
+    setInterval(loadTrainingStatus, 5000);
   </script>
 </body>
 </html>

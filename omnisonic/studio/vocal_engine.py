@@ -598,6 +598,32 @@ def _diatonic_third_hz(midi_pitch: int, root_pc: int, scale: str, is_male: bool)
     return freq
 
 
+_TIMBRE_NET_CACHE: tuple[int, object] | None = None
+
+
+def _get_sing_timbre_net():
+    """Lazy-loads trained OmniSingTimbreNet spectral GAN post-filter (cached by mtime_ns)."""
+    global _TIMBRE_NET_CACHE
+    ckpt_dir = Path(os.environ.get("OMNISONIC_CKPT_DIR", "checkpoints/production"))
+    ckpt_p = ckpt_dir / "sing_timbre_net.safetensors"
+    if not ckpt_p.exists():
+        return None
+    mtime = ckpt_p.stat().st_mtime_ns
+    if _TIMBRE_NET_CACHE is not None and _TIMBRE_NET_CACHE[0] == mtime:
+        return _TIMBRE_NET_CACHE[1]
+    try:
+        from safetensors.torch import load_file as safetensors_load
+        from omnisonic.models.sing_timbre_net import OmniSingTimbreNet
+
+        dev = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+        net = OmniSingTimbreNet().to(dev).eval()
+        net.load_state_dict(safetensors_load(str(ckpt_p)), strict=False)
+        _TIMBRE_NET_CACHE = (mtime, net)
+        return net
+    except Exception:
+        return None
+
+
 def _consonant_burst(init: str, sr: int = 44100, rng: np.random.Generator | None = None) -> np.ndarray:
     if not init:
         return np.zeros(0, dtype=np.float32)
@@ -723,8 +749,8 @@ def render_world_human_vocals(
             ev = vocal_events[idx]
             t0_sec = ev.start_beat * sec_per_beat
             next_t0_sec = (vocal_events[idx + 1].start_beat * sec_per_beat) if (idx + 1 < len(vocal_events)) else 1e9
-            raw_dur_sec = (ev.duration_beats + 0.35) * sec_per_beat
-            dur_sec = max(0.16, min(raw_dur_sec, max(0.16, next_t0_sec - t0_sec - 0.025)))
+            raw_dur_sec = (ev.duration_beats + 0.65) * sec_per_beat
+            dur_sec = max(0.18, min(raw_dur_sec, max(0.18, next_t0_sec - t0_sec - 0.025)))
             f0_idx = max(0, int(round(t0_sec / frame_dt)))
             n_f = max(8, int(round(dur_sec / frame_dt)))
             f1_idx = min(total_frames, f0_idx + n_f)
@@ -768,8 +794,8 @@ def render_world_human_vocals(
                 # Fuse articulated word formants (85%) with real-human voicebank singer timbre (15%) + Singer's Formant
                 sp_n = (0.85 * sp_art + 0.15 * sp_hum) * singing_transfer
                 ap_n = np.clip(ap_art * 0.48 + ap_hum * 0.25, 0.01, 0.98)
-                # Keep brief natural unvoiced consonant frames (<= 35ms) unvoiced for crisp diction
-                uv_mask = (f0_art < 60.0) & (np.arange(span_f) < min(7, span_f // 3))
+                # Keep brief natural unvoiced consonant frames (<= 20ms) unvoiced for crisp diction without choppy F0 gaps
+                uv_mask = (f0_art < 60.0) & (np.arange(span_f) < min(4, span_f // 4))
                 f0_curve = np.where(uv_mask, 0.0, f0_curve)
             else:
                 sp_n = sp_hum * singing_transfer
@@ -836,6 +862,11 @@ def render_world_human_vocals(
 
     lead_t = torch.from_numpy(lead_mono)
     harm_t = torch.from_numpy(harm_mono)
+    timbre_net = _get_sing_timbre_net()
+    if timbre_net is not None and lead_t.abs().max() > 1e-4:
+        lead_t = timbre_net.enhance_waveform(lead_t)
+        if has_chorus and harm_t.abs().max() > 1e-4:
+            harm_t = timbre_net.enhance_waveform(harm_t)
     delay_s = int(0.012 * sr)
     r_ch = torch.zeros_like(lead_t)
     r_ch[delay_s:] = lead_t[:-delay_s] * 0.94
@@ -929,6 +960,9 @@ def render_expressive_vocals(
             vowel_ids[0, f_start:f_end] = note_vowels[idx]
 
     mono_lead = vocal_model.synthesize(f0_hz, loudness, uv_flag, vowel_ids, style_ids)[0, :total_samples].cpu()
+    timbre_net = _get_sing_timbre_net()
+    if timbre_net is not None and mono_lead.abs().max() > 1e-4:
+        mono_lead = timbre_net.enhance_waveform(mono_lead)
     delay_s = int(0.014 * sr)
     right_ch = torch.zeros_like(mono_lead)
     right_ch[delay_s:] = mono_lead[:-delay_s] * 0.94

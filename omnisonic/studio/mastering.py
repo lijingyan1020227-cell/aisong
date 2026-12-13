@@ -370,29 +370,38 @@ def render_full_studio_song(
     if need_inst:
         inst_mid = _stereo_plate_reverb(inst_mid, sr, wet=0.18)
 
-    dyn_env = torch.ones(total_samples, dtype=torch.float32)
+    inst_dyn = torch.ones(total_samples, dtype=torch.float32)
+    vox_dyn = torch.ones(total_samples, dtype=torch.float32)
     for sec_name, b0, b1 in arr.section_bars:
         s0 = max(0, min(total_samples, int(round(b0 * 4.0 * sec_per_beat * sr))))
         s1 = max(s0, min(total_samples, int(round(b1 * 4.0 * sec_per_beat * sr))))
+        n_s = max(1, s1 - s0)
         if sec_name == "Intro":
-            dyn_env[s0:s1] = 0.68
+            inst_dyn[s0:s1] = 0.72
+            vox_dyn[s0:s1] = 0.85
+        elif sec_name == "Verse":
+            inst_dyn[s0:s1] = 0.76
+            vox_dyn[s0:s1] = 1.06
         elif sec_name == "PreChorus":
-            dyn_env[s0:s1] = torch.linspace(0.85, 1.05, max(1, s1 - s0))
+            inst_dyn[s0:s1] = torch.linspace(0.84, 1.06, n_s)
+            vox_dyn[s0:s1] = 1.10
         elif sec_name == "Chorus":
-            dyn_env[s0:s1] = 1.25
+            inst_dyn[s0:s1] = 1.24
+            vox_dyn[s0:s1] = 1.16
         elif sec_name == "Outro":
-            dyn_env[s0:s1] = torch.linspace(0.95, 0.45, max(1, s1 - s0))
+            inst_dyn[s0:s1] = torch.linspace(0.92, 0.42, n_s)
+            vox_dyn[s0:s1] = 0.90
 
     if stem_only == "vocals":
-        out_audio = _mastering_chain(vocal_stem * dyn_env.unsqueeze(0), target_rms=0.205) if vocal_stem.abs().max() > 1e-6 else vocal_stem
+        out_audio = _mastering_chain(vocal_stem * vox_dyn.unsqueeze(0), target_rms=0.24) if vocal_stem.abs().max() > 1e-6 else vocal_stem
     elif stem_only == "instrumental":
-        out_audio = _mastering_chain((inst_mid + bass_stem + drums_stem) * dyn_env.unsqueeze(0))
+        out_audio = _mastering_chain((inst_mid + bass_stem + drums_stem) * inst_dyn.unsqueeze(0))
     elif stem_only == "drums":
-        out_audio = _mastering_chain(drums_stem * dyn_env.unsqueeze(0), target_rms=0.16)
+        out_audio = _mastering_chain(drums_stem * inst_dyn.unsqueeze(0), target_rms=0.16)
     elif stem_only == "sfx":
         out_audio = torch.tanh(sfx_stem * 1.1) * 0.96
     else:
-        music_mix = (inst_mid + bass_stem + drums_stem + vocal_stem) * dyn_env.unsqueeze(0)
+        music_mix = (inst_mid + bass_stem + drums_stem) * inst_dyn.unsqueeze(0) + vocal_stem * vox_dyn.unsqueeze(0)
         out_audio = _mastering_chain(music_mix + sfx_stem * 0.90)
 
     lyric_timeline = _build_lyric_timeline(spec.lyrics, arr.section_bars, sec_per_beat, spec.duration_sec)
