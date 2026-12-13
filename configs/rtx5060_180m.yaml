@@ -1,0 +1,66 @@
+model_name: "OmniSonic-180M-RTX5060"
+
+vae:
+  sample_rate: 44100
+  audio_channels: 2
+  latent_dim: 32
+  hop_length: 2048
+  base_channels: 32
+  channel_mults: [1, 2, 4, 8, 8]
+  strides: [4, 4, 8, 8, 2]
+  latent_scale: 0.75
+  kl_weight: 0.0001
+
+conditioner:
+  vocab_size: 4096
+  d_model: 512
+  n_layers: 6
+  n_heads: 8
+  max_text_len: 384
+  num_instruments: 96
+  num_sfx: 80
+  num_vocal_styles: 24
+  num_languages: 6
+  free_text_max_bytes: 128
+
+dit:
+  hidden_size: 768
+  depth: 16
+  num_heads: 12
+  mlp_ratio: 2.6667
+  ada_bottleneck: 192
+  max_frames: 4096
+  max_align_pos: 1024.0
+  rope_base: 10000.0
+  default_steps: 24
+  default_sway_coef: 1.5
+
+train:
+  precision: "bf16"
+  fsdp_sharding: "NO_SHARD"
+  activation_checkpointing: true
+  ema_decay: 0.999
+  lr_vae: 0.0002
+  lr_dit: 0.00015
+  weight_decay: 0.02
+  grad_clip: 1.0
+  warmup_steps: 200
+  disc_start_step: 1500
+  batch_size_per_gpu: 2
+  grad_accum_steps: 4
+  vae_segment_sec: 3.0
+  dit_segment_sec: 16.0
+  cfg_drop_all: 0.10
+  cfg_drop_lyrics: 0.10
+  cfg_drop_timeline: 0.10
+  save_every_steps: 200
+  sample_every_steps: 500
+  max_vae_steps: 25000
+  max_dit_steps: 80000
+
+data:
+  num_workers: 0
+  mix_probability: 0.50
+  max_sfx_per_mix: 3
+  max_stems_per_mix: 4
+  target_lufs_rms: 0.16

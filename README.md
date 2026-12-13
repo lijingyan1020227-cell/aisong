@@ -1,6 +1,27 @@
-# OmniSonic-1.2B
+# OmniSonic
 
-100% 從零打造（Zero-Pretrained Weights）的 **44.1kHz 雙聲道多語人聲 + 時間軸音效 + 多樂器** 音樂生成 AI，透過 **GitHub Actions CI/CD** 自動部署到 **Google Cloud（Vertex AI 多卡 FSDP 訓練 + Cloud Run L4 GPU 公網推理）**。
+100% 從零打造（Zero-Pretrained Weights）的 **44.1kHz 雙聲道多語人聲 + 時間軸音效 + 多樂器** 音樂生成 AI。支援兩種運行模式：
+1. **\$0 零花費本機 RTX 5060 + Cloudflare 免費公網 HTTPS（免綁信用卡）**
+2. **GitHub Actions CI/CD + GCP（Vertex AI 多卡 FSDP + Cloud Run L4）**
+
+---
+
+## 模式一：\$0 零花費本機 GPU 訓練 + Cloudflare 公網出歌（推薦）
+
+1. **啟動公網 HTTPS API（會自動綁定 `.omnisonic_url`）**：
+   ```powershell
+   .\start_public_api.ps1
+   ```
+2. **啟動背景持續訓練（支援自動熱重載進線中 API）**：
+   ```powershell
+   .\start_training.ps1
+   ```
+3. **終端機一行指令做歌**：
+   ```powershell
+   .\song "中日雙語燃系女聲搖滾，前奏雷雨和武士刀拔刀音效，電吉他搭配古箏與大提琴，副歌爆發" -o song.wav
+   ```
+
+---
 
 ## 架構總覽
 

@@ -204,6 +204,90 @@ def harvest_fma_songs(raw_root: Path, max_files: int = 8000) -> int:
     return count
 
 
+def harvest_quick_bootstrap(raw_root: Path) -> dict[str, int]:
+    """Fast 1-2 minute bootstrap: ESC-50 SFX + HF streaming audio, with procedural audio backup if offline."""
+    import numpy as np
+    import soundfile as sf
+
+    counts: dict[str, int] = {"sfx_esc50": 0, "hf_stream": 0, "harmonic_backup": 0}
+    counts["sfx_esc50"] = harvest_esc50(raw_root)
+
+    # Try fast HF streaming across music & singing repositories
+    try:
+        from datasets import load_dataset
+
+        for repo, domain, lang, style, insts, limit in [
+            ("ashraq/esc50", "sfx", "instrumental", "none", [], 60),
+            ("marsyas/gtzan", "songs", "instrumental", "none", ["electric_guitar", "acoustic_drums", "bass_guitar", "piano"], 40),
+            ("amphion/Opencpop", "vocals", "zh", "female_mandarin_ballad", [], 40),
+        ]:
+            out_dir = raw_root / "normalized" / domain
+            out_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                ds = load_dataset(repo, split="train", streaming=True)
+                n = 0
+                for item in ds:
+                    if n >= limit:
+                        break
+                    audio = item.get("audio")
+                    if not isinstance(audio, dict) or "array" not in audio:
+                        continue
+                    wav_p = out_dir / f"quick_{repo.replace('/', '_')}_{n:04d}.wav"
+                    sf.write(wav_p, audio["array"], int(audio.get("sampling_rate", 44100)))
+                    meta: dict = {"domain": domain, "source": repo}
+                    if domain == "sfx":
+                        cat = str(item.get("category", "rain"))
+                        meta["sfx_label"] = ESC50_TO_SFX.get(cat, "rain")
+                    elif domain == "vocals":
+                        meta.update({"language": lang, "vocal_style": style, "lyrics": item.get("text") or "<vocalise:ah>"})
+                    else:
+                        meta.update({"language": lang, "vocal_style": style, "instruments": insts})
+                    wav_p.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+                    n += 1
+                    counts["hf_stream"] += 1
+                print(f"[harvest] Quick-streamed {n} clips from {repo}")
+            except Exception as exc:
+                print(f"[harvest][warn] Quick stream skipped {repo}: {exc}")
+    except Exception as exc:
+        print(f"[harvest][warn] HF streaming unavailable: {exc}")
+
+    # Guarantee non-empty vocal & stem pools for procedural mixer even if external mirrors fail
+    sr = 44100
+    t = np.linspace(0.0, 4.0, sr * 4, endpoint=False, dtype=np.float32)
+    voc_dir = raw_root / "normalized" / "vocals"
+    stem_dir = raw_root / "normalized" / "stems"
+    voc_dir.mkdir(parents=True, exist_ok=True)
+    stem_dir.mkdir(parents=True, exist_ok=True)
+    if not any(voc_dir.glob("*.wav")):
+        for idx, (lang, style, f0, lyr) in enumerate([
+            ("zh", "female_pop", 329.63, "[Verse] 風雨夜歸人 [Chorus] 心中火光不滅"),
+            ("ja", "female_anime_rock", 392.00, "[Verse] 夜明けの空へ [Chorus] 燃え上がれ"),
+            ("en", "male_rock_raspy", 220.00, "[Verse] Thunder in the night [Chorus] Rise again"),
+            ("vocalise", "vocalise_angelic_ah", 440.00, "[Verse] <vocalise:ah> <vibrato> [Chorus] <vocalise:oh>"),
+        ]):
+            # Harmonic formant vowel synthesis
+            sig = (0.35 * np.sin(2 * np.pi * f0 * t) + 0.2 * np.sin(4 * np.pi * f0 * t) + 0.1 * np.sin(6 * np.pi * f0 * t)) * np.sin(np.pi * t / 4.0)
+            p = voc_dir / f"synth_vocal_{idx:02d}.wav"
+            sf.write(p, np.stack([sig, sig], axis=-1), sr)
+            p.with_suffix(".json").write_text(json.dumps({"domain": "vocals", "language": lang, "vocal_style": style, "lyrics": lyr}, ensure_ascii=False), encoding="utf-8")
+            counts["harmonic_backup"] += 1
+    if not any(stem_dir.glob("*.wav")):
+        for idx, (inst, f0) in enumerate([
+            ("electric_guitar", 164.81),
+            ("guzheng", 293.66),
+            ("cello", 130.81),
+            ("piano", 261.63),
+            ("taiko", 73.42),
+        ]):
+            env = np.exp(-3.0 * (t % 0.5))
+            sig = (0.4 * np.sin(2 * np.pi * f0 * t) + 0.18 * np.sin(4 * np.pi * f0 * t)) * env
+            p = stem_dir / f"synth_stem_{idx:02d}_{inst}.wav"
+            sf.write(p, np.stack([sig, sig * 0.9], axis=-1), sr)
+            p.with_suffix(".json").write_text(json.dumps({"domain": "stems", "instruments": [inst], "key_semitone": 0}, ensure_ascii=False), encoding="utf-8")
+            counts["harmonic_backup"] += 1
+    return counts
+
+
 def sync_to_gcs(local_dir: Path, gcs_bucket: str, prefix: str = "raw") -> None:
     uri = f"gs://{gcs_bucket}/{prefix}"
     print(f"[harvest] Syncing {local_dir} -> {uri}")
@@ -216,19 +300,23 @@ def main() -> None:
     parser.add_argument("--domains", type=str, default="sfx,vocals,songs")
     parser.add_argument("--gcs-bucket", type=str, default=os.environ.get("OMNISONIC_BUCKET", ""))
     parser.add_argument("--hf-max-per-repo", type=int, default=2000)
+    parser.add_argument("--quick-bootstrap", action="store_true")
     args = parser.parse_args()
 
     domains = {d.strip().lower() for d in args.domains.split(",") if d.strip()}
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
-    counts: dict[str, int] = {}
-    if "sfx" in domains:
-        counts["esc50"] = harvest_esc50(args.output_dir)
-    if "vocals" in domains:
-        counts["vocalset"] = harvest_vocalset(args.output_dir)
-        counts["hf_vocals"] = harvest_hf_vocals(args.output_dir, max_per_repo=args.hf_max_per_repo)
-    if "songs" in domains:
-        counts["fma_small"] = harvest_fma_songs(args.output_dir)
+    if args.quick_bootstrap:
+        counts = harvest_quick_bootstrap(args.output_dir)
+    else:
+        counts = {}
+        if "sfx" in domains:
+            counts["esc50"] = harvest_esc50(args.output_dir)
+        if "vocals" in domains:
+            counts["vocalset"] = harvest_vocalset(args.output_dir)
+            counts["hf_vocals"] = harvest_hf_vocals(args.output_dir, max_per_repo=args.hf_max_per_repo)
+        if "songs" in domains:
+            counts["fma_small"] = harvest_fma_songs(args.output_dir)
 
     print(f"[harvest] Summary: {json.dumps(counts)}")
     if args.gcs_bucket:

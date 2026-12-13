@@ -64,6 +64,11 @@ def wrap_fsdp(
     device: torch.device | None = None,
 ) -> nn.Module:
     if not (dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1):
+        if activation_checkpointing:
+            if hasattr(model, "use_checkpoint"):
+                model.use_checkpoint = True
+            if hasattr(model, "dit") and hasattr(model.dit, "use_checkpoint"):
+                model.dit.use_checkpoint = True
         return model.to(device) if device is not None else model
 
     from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
@@ -173,6 +178,20 @@ class CheckpointManager:
         latest_meta = {"step": step, "file": ckpt_path.name}
         latest_path = self.local_dir / "latest.json"
         latest_path.write_text(json.dumps(latest_meta), encoding="utf-8")
+
+        if promote_filename:
+            prod_dir = self.local_dir.parent / "production"
+            prod_dir.mkdir(parents=True, exist_ok=True)
+            prod_dst = prod_dir / promote_filename
+            prod_tmp = prod_dir / f".{promote_filename}.tmp"
+            prod_tmp.write_bytes(ckpt_path.read_bytes())
+            for _ in range(3):
+                try:
+                    prod_tmp.replace(prod_dst)
+                    break
+                except PermissionError:
+                    import time
+                    time.sleep(0.2)
 
         if self.gcs_bucket:
             try:

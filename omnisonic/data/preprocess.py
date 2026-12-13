@@ -22,7 +22,11 @@ _PITCH_CLASSES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B
 
 
 def _load_stereo_44k(path: Path, target_sr: int = 44100) -> np.ndarray:
-    wav, sr = torchaudio.load(str(path))
+    try:
+        arr, sr = sf.read(str(path), dtype="float32", always_2d=True)
+        wav = torch.from_numpy(arr.T)
+    except Exception:
+        wav, sr = torchaudio.load(str(path))
     if sr != target_sr:
         wav = torchaudio.functional.resample(wav, sr, target_sr)
     if wav.shape[0] == 1:

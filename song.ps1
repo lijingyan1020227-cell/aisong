@@ -93,7 +93,8 @@ $uri = "$baseUrl/v1/generate"
 if ($Smoke) { $uri = "$uri`?smoke=true" }
 
 Write-Host "[OmniSonic] Generating -> $Out via $uri ..."
-$resp = Invoke-WebRequest -Uri $uri -Method Post -Body $utf8Bytes -ContentType "application/json; charset=utf-8" -OutFile $Out -PassThru -TimeoutSec 600
+$ProgressPreference = "SilentlyContinue"
+$resp = Invoke-WebRequest -UseBasicParsing -Uri $uri -Method Post -Body $utf8Bytes -ContentType "application/json; charset=utf-8" -OutFile $Out -PassThru -TimeoutSec 600
 Write-Host "[OmniSonic] Done! Saved to $Out"
 Write-Host "  Weights=$($resp.Headers['X-OmniSonic-Weights']) Lang=$($resp.Headers['X-OmniSonic-Parsed-Lang']) Vocal=$($resp.Headers['X-OmniSonic-Parsed-Vocal'])"
 Write-Host "  Inst=$($resp.Headers['X-OmniSonic-Parsed-Inst']) SFX=$($resp.Headers['X-OmniSonic-Parsed-SFX']) Seed=$($resp.Headers['X-OmniSonic-Seed'])"

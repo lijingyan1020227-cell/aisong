@@ -37,12 +37,15 @@ def main() -> None:
     parser.add_argument("--ckpt-dir", type=Path, default=Path("checkpoints"))
     parser.add_argument("--gcs-bucket", type=str, default=os.environ.get("OMNISONIC_BUCKET", ""))
     parser.add_argument("--max-steps", type=int, default=0)
+    parser.add_argument("--vram-fraction", type=float, default=1.0)
     parser.add_argument("--synthetic-debug", action="store_true")
     parser.add_argument("--promote", action="store_true")
     args = parser.parse_args()
 
     register_preemption_handlers()
     rank, world_size, local_rank, device = setup_distributed()
+    if args.vram_fraction < 1.0 and device.type == "cuda":
+        torch.cuda.set_per_process_memory_fraction(args.vram_fraction, device=device)
     cfg = OmniSonicConfig.from_yaml(args.config)
     max_steps = args.max_steps or cfg.train.max_vae_steps
 
@@ -125,10 +128,15 @@ def main() -> None:
             d_loss_val = float(d_loss.item())
 
         if rank == 0 and (step % 10 == 0 or step == max_steps):
-            print(f"[vae][step {step}/{max_steps}] rec={rec_loss.item():.4f} d={d_loss_val:.4f}")
+            print(f"[vae][step {step}/{max_steps}] rec={rec_loss.item():.4f} d={d_loss_val:.4f}", flush=True)
 
         if (step % cfg.train.save_every_steps == 0) or (step == max_steps) or is_preempt_requested():
-            ckpt_mgr.save(step, vae_mod.state_dict(), rank=rank)
+            ckpt_mgr.save(
+                step,
+                vae_mod.state_dict(),
+                rank=rank,
+                promote_filename="vae.safetensors" if args.promote else None,
+            )
             if is_preempt_requested():
                 break
 

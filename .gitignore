@@ -29,3 +29,5 @@ outputs/
 .omnisonic_url
 .DS_Store
 Thumbs.db
+bin/
+logs/

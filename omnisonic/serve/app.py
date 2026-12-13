@@ -61,8 +61,10 @@ def _stereo_tensor_to_wav_bytes(wav: torch.Tensor, sample_rate: int) -> bytes:
 class _ModelEngine:
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self.cfg_path = Path(os.environ.get("OMNISONIC_CONFIG", "configs/flagship_1_2b.yaml"))
-        self.ckpt_dir = Path(os.environ.get("OMNISONIC_CKPT_DIR", "/mnt/gcs/production"))
+        default_cfg = "configs/rtx5060_180m.yaml" if Path("configs/rtx5060_180m.yaml").exists() else "configs/flagship_1_2b.yaml"
+        default_ckpt = "/mnt/gcs/production" if Path("/mnt/gcs/production").exists() else "checkpoints/production"
+        self.cfg_path = Path(os.environ.get("OMNISONIC_CONFIG", default_cfg))
+        self.ckpt_dir = Path(os.environ.get("OMNISONIC_CKPT_DIR", default_ckpt))
         self.bucket_name = os.environ.get("OMNISONIC_BUCKET", "")
         self.device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
         self.dtype = (
@@ -76,6 +78,8 @@ class _ModelEngine:
         self.conditioner: OmniSonicConditioner | None = None
         self.dit: OmniSonicFlowDiT | None = None
         self.weights_loaded = False
+        self._vae_mtime = 0
+        self._dit_mtime = 0
         self.load_or_init()
 
     def _maybe_pull_from_gcs(self) -> None:
@@ -123,7 +127,19 @@ class _ModelEngine:
             self.conditioner = cond.to(device=self.device, dtype=self.dtype).eval()
             self.dit = dit.to(device=self.device, dtype=self.dtype).eval()
             self.weights_loaded = loaded
+            self._vae_mtime = vae_path.stat().st_mtime_ns if vae_path.exists() else 0
+            self._dit_mtime = dit_path.stat().st_mtime_ns if dit_path.exists() else 0
             return {"weights_loaded": loaded, "device": str(self.device)}
+
+    def maybe_hot_reload(self) -> None:
+        vae_path = self.ckpt_dir / "vae.safetensors"
+        dit_path = self.ckpt_dir / "flow_dit_ema.safetensors"
+        if not (vae_path.exists() and dit_path.exists()):
+            return
+        vm = vae_path.stat().st_mtime_ns
+        dm = dit_path.stat().st_mtime_ns
+        if vm != self._vae_mtime or dm != self._dit_mtime:
+            self.load_or_init()
 
 
 _ENGINE: _ModelEngine | None = None
@@ -145,6 +161,7 @@ app = FastAPI(title="OmniSonic-1.2B Public Music API", version="0.1.0")
 @app.get("/health")
 def health() -> dict[str, Any]:
     eng = get_engine()
+    eng.maybe_hot_reload()
     est = eng.cfg.parameter_count_estimate()
     return {
         "status": "ready" if eng.weights_loaded else "waiting_for_trained_weights",
@@ -176,6 +193,7 @@ def reload_weights() -> dict[str, Any]:
 @app.post("/v1/generate")
 def generate(req: GenerateRequest, smoke: bool = False) -> Response:
     eng = get_engine()
+    eng.maybe_hot_reload()
     allow_smoke = smoke or os.environ.get("ALLOW_UNTRAINED_SMOKE", "0") == "1"
     if not eng.weights_loaded and not allow_smoke:
         raise HTTPException(
@@ -222,6 +240,8 @@ def generate(req: GenerateRequest, smoke: bool = False) -> Response:
             sway_coef=eng.cfg.dit.default_sway_coef,
             seed=seed,
         )
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     wav_bytes = _stereo_tensor_to_wav_bytes(wav[0], eng.cfg.vae.sample_rate)
     headers = {

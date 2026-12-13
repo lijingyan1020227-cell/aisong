@@ -175,6 +175,7 @@ class OmniSonicFlowDiT(nn.Module):
         super().__init__()
         self.cfg = cfg
         self.latent_dim = latent_dim
+        self.use_checkpoint: bool = False
         d = cfg.hidden_size
 
         self.in_conv = nn.Conv1d(latent_dim, d, kernel_size=3, padding=1)
@@ -231,7 +232,12 @@ class OmniSonicFlowDiT(nn.Module):
         )
 
         for block in self.blocks:
-            x = block(x, c_global, text_seq, text_mask)
+            if self.training and self.use_checkpoint:
+                x = torch.utils.checkpoint.checkpoint(
+                    block, x, c_global, text_seq, text_mask, use_reentrant=False
+                )
+            else:
+                x = block(x, c_global, text_seq, text_mask)
 
         shift, scale = self.final_ada(c_global).unsqueeze(1).chunk(2, dim=-1)
         x = self.final_norm(x) * (1.0 + scale) + shift
