@@ -440,16 +440,15 @@ def tokens_to_arrangement(
         arranged_bars.extend(_tile(verse_pool, max(1, bars_needed - 3), "Verse"))
         arranged_bars.extend(_tile(chorus_pool, 2, "Chorus"))
     else:
-        # Compact 2-bar intro on <=45s songs so real vocals enter promptly at ~3.2s
-        n_intro = 2 if bars_needed <= 26 else max(2, round(bars_needed * 0.12))
-        n_verse = max(4, round(bars_needed * 0.30))
+        # Compact 1-bar intro so vocals ignite promptly at ~1.9s (124 BPM) / ~2.5s (96 BPM)
+        n_intro = 1 if bars_needed <= 30 else 2
+        n_outro = 1
+        n_verse = max(4, round(bars_needed * 0.34))
         n_pre = max(2, round(bars_needed * 0.14))
-        n_chorus = max(4, round(bars_needed * 0.34))
-        used = n_intro + n_verse + n_pre + n_chorus
-        if used >= bars_needed:
-            n_chorus = max(2, n_chorus - (used - bars_needed + 1))
-            used = n_intro + n_verse + n_pre + n_chorus
-        n_outro = max(1, bars_needed - used)
+        n_chorus = max(4, bars_needed - n_intro - n_verse - n_pre - n_outro)
+        used = n_intro + n_verse + n_pre + n_chorus + n_outro
+        if used > bars_needed and n_verse > 4:
+            n_verse = max(4, n_verse - (used - bars_needed))
 
         arranged_bars.extend(_tile(intro_pool, n_intro, "Intro"))
         arranged_bars.extend(_tile(verse_pool, n_verse, "Verse"))
@@ -457,6 +456,22 @@ def tokens_to_arrangement(
         arranged_bars.extend(_tile(chorus_pool, n_chorus, "Chorus"))
         arranged_bars.extend(_tile(outro_pool, n_outro, "Outro"))
         arranged_bars = arranged_bars[:bars_needed]
+
+    # Inject energetic drum pickup + crash on Intro bar 0 so 0..2s sounds punchy immediately!
+    if arranged_bars and arranged_bars[0][0] == "Intro":
+        sec_i, ch_i, evs_i = arranged_bars[0]
+        if sum(1 for e in evs_i if e.track == "drums") < 3:
+            evs_i = list(evs_i) + [
+                NoteEvent("drums", 0.0, 0.5, 49, 108, "Intro"),
+                NoteEvent("drums", 0.0, 0.5, 36, 108, "Intro"),
+                NoteEvent("drums", 1.5, 0.5, 36, 98, "Intro"),
+                NoteEvent("drums", 2.0, 0.5, 36, 102, "Intro"),
+                NoteEvent("drums", 3.0, 0.25, 38, 92, "Intro"),
+                NoteEvent("drums", 3.25, 0.25, 45, 96, "Intro"),
+                NoteEvent("drums", 3.5, 0.25, 43, 102, "Intro"),
+                NoteEvent("drums", 3.75, 0.25, 38, 112, "Intro"),
+            ]
+            arranged_bars[0] = (sec_i, ch_i, evs_i)
 
     all_events: list[NoteEvent] = []
     chords_per_bar: list[str] = []

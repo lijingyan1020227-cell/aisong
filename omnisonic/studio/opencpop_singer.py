@@ -290,18 +290,20 @@ def align_phrase_events_to_lyrics(
         section_bars = grouped
 
     sec_per_beat = 60.0 / max(40.0, bpm)
-    min_dur_beats = max(0.58, 0.295 / sec_per_beat)
+    min_dur_beats = max(0.50, 0.25 / sec_per_beat)
     scale_iv = SCALES.get(scale, SCALES["minor"])
 
-    # Split overly long custom lines cleanly so every 2-bar window stays <= 8 syllables (>= 295ms/note)
+    # Split overly long custom lines into BALANCED halves so 9..13-char lines never leave a 1-char orphan!
+    def _split_one(ln: list[tuple[str, str]], max_k: int) -> list[list[tuple[str, str]]]:
+        if len(ln) <= max_k:
+            return [ln]
+        mid = (len(ln) + 1) // 2
+        return _split_one(ln[:mid], max_k) + _split_one(ln[mid:], max_k)
+
     def _split_lines(lines: list[list[tuple[str, str]]], max_k: int) -> list[list[tuple[str, str]]]:
         chunks: list[list[tuple[str, str]]] = []
         for ln in lines:
-            if len(ln) <= max_k:
-                chunks.append(ln)
-            else:
-                for p0 in range(0, len(ln), max_k):
-                    chunks.append(ln[p0 : p0 + max_k])
+            chunks.extend(_split_one(ln, max_k))
         return chunks
 
     aligned_events: list[NoteEvent] = []
@@ -322,8 +324,8 @@ def align_phrase_events_to_lyrics(
         while b < sec_b1:
             win_b1 = min(sec_b1, b + 2)
             win_bars = win_b1 - b
-            span_beats = 6.5 if win_bars >= 2 else 3.25
-            max_k = max(2, min(8 if win_bars >= 2 else 4, int(math.floor((span_beats - 0.25) / min_dur_beats))))
+            span_beats = 7.1 if win_bars >= 2 else 3.5
+            max_k = max(2, min(10 if win_bars >= 2 else 5, int(math.floor((span_beats - 0.20) / min_dur_beats))))
             chunk_pool = _split_lines(raw_pool, max_k)
             c_idx = sec_cursors.get(sec_name, 0)
             line_syls = chunk_pool[c_idx % len(chunk_pool)]
@@ -450,6 +452,7 @@ def _wsola_time_stretch(wav: torch.Tensor, target_len: int, win_len: int = 1764,
     core_hi = min(max_src_start, core_hi)
 
     prev_src = 0
+    step_s = 4
     for k in range(1, n_hops):
         out_pos = k * hs
         if k == 1 and core_lo > hs:
@@ -464,15 +467,15 @@ def _wsola_time_stretch(wav: torch.Tensor, target_len: int, win_len: int = 1764,
         lo = max(0, nom - search_tol)
         hi = min(max_src_start, nom + search_tol)
         best_src = nom
-        if ref_n > 1e-5 and hi > lo:
+        if ref_n > 1e-5 and hi > lo + step_s:
             cand_slice = wav[lo : hi + hs]
-            cand_wins = cand_slice.unfold(0, hs, 1)  # [N_cand, hs]
+            cand_wins = cand_slice.unfold(0, hs, step_s)  # [N_cand, hs]
             dots = torch.matmul(cand_wins, ref)
             norms = cand_wins.norm(dim=1).clamp(min=1e-6)
             scores = dots / (norms * ref_n)
             if prev_src == lo and scores.shape[0] > 4:
                 scores[0] -= 0.05
-            best_src = lo + int(torch.argmax(scores).item())
+            best_src = lo + step_s * int(torch.argmax(scores).item())
 
         prev_src = best_src
         seg = wav[best_src : best_src + win_len]
@@ -484,12 +487,16 @@ def _wsola_time_stretch(wav: torch.Tensor, target_len: int, win_len: int = 1764,
 
 
 def _pitch_shift_formant_locked(wav: torch.Tensor, semi_shift: float, sr: int = 44100) -> torch.Tensor:
-    """Shifts vocal pitch accurately using Kaiser resampling + gentle formant lock only for >3.2 semitones."""
+    """Shifts vocal pitch accurately using fast gcd-aligned Kaiser resampling + formant lock for >3.2 semitones."""
     if abs(semi_shift) < 0.06 or wav.numel() < 128:
         return wav
     ratio = 2.0 ** (semi_shift / 12.0)
-    orig_freq = max(400, int(round(4000.0 * ratio)))
-    shifted = torchaudio.functional.resample(wav.unsqueeze(0), orig_freq, 4000, lowpass_filter_width=24)[0]
+    # Snap orig_freq to multiple of 20 around 4000 so gcd >= 20 (20x faster filterbank, <=8 cents quantization)
+    orig_freq = max(400, int(round((4000.0 * ratio) / 20.0)) * 20)
+    if orig_freq == 4000:
+        shifted = wav
+    else:
+        shifted = torchaudio.functional.resample(wav.unsqueeze(0), orig_freq, 4000, lowpass_filter_width=16)[0]
 
     # Gentle macro spectral envelope formant restoration only when pitch shift is >3.2 semitones
     if abs(semi_shift) > 3.2 and shifted.numel() >= 1024:
@@ -609,7 +616,15 @@ def render_opencpop_human_vocals(
 
     fade_cf = int(0.018 * sr)  # 18ms raised-cosine legato overlap on continuants/vowels
 
-    def _render_single_note_audio(clip_wav: torch.Tensor, src_midi: float, cons_samples: int, tgt_midi: float, target_samp: int, vel: int) -> torch.Tensor:
+    def _render_single_note_audio(
+        clip_wav: torch.Tensor,
+        src_midi: float,
+        cons_samples: int,
+        tgt_midi: float,
+        target_samp: int,
+        vel: int,
+        is_phrase_end: bool = True,
+    ) -> torch.Tensor:
         semi_shift = max(-12.0, min(12.0, tgt_midi - src_midi))
         ratio = 2.0 ** (semi_shift / 12.0)
         shifted = _pitch_shift_formant_locked(clip_wav, semi_shift, sr=sr)
@@ -653,10 +668,10 @@ def render_opencpop_human_vocals(
         n_w = min(target_samp, note_wav.numel())
         note_wav = note_wav[:n_w].clone()
         att = min(int(0.009 * sr), n_w // 5)
-        rel = min(int(0.024 * sr), n_w // 3)
+        rel = min(int(0.028 * sr), n_w // 3)
         if att > 0:
             note_wav[:att] *= torch.linspace(0.0, 1.0, att)
-        if rel > 0:
+        if is_phrase_end and rel > 0:
             note_wav[-rel:] *= torch.linspace(1.0, 0.0, rel)
         dyn = 0.80 + 0.20 * (vel / 127.0)
         return note_wav * dyn
@@ -673,14 +688,13 @@ def render_opencpop_human_vocals(
         _, init, rime = keys[idx]
         is_open = phrase_opens[idx]
 
-        # Plosive/fricative-aware boundary timing: preserve next onset burst if unvoiced/plosive, legato if continuant
-        if idx + 1 < len(aligned_evs) and not phrase_opens[idx + 1]:
+        # Smooth gap-free boundary overlap within phrases (10ms before plosives, 18ms on continuants)
+        is_phrase_end = not (idx + 1 < len(aligned_evs) and not phrase_opens[idx + 1])
+        if not is_phrase_end:
             next_s0 = int(round(aligned_evs[idx + 1].start_beat * sec_per_beat * sr))
             next_init = keys[idx + 1][1]
-            if next_init in _VOICELESS_PLOSIVE_INITS:
-                target_samp = max(256, min(total_samples - s0, next_s0 - s0 - int(0.006 * sr)))
-            else:
-                target_samp = max(256, min(total_samples - s0, next_s0 - s0 + fade_cf))
+            cf_len = int(0.010 * sr) if next_init in _VOICELESS_PLOSIVE_INITS else fade_cf
+            target_samp = max(256, min(total_samples - s0, next_s0 - s0 + cf_len))
         else:
             raw_dur = ev.duration_beats * sec_per_beat
             target_samp = min(total_samples - s0, int(round(max(0.28, raw_dur) * sr)))
@@ -701,7 +715,7 @@ def render_opencpop_human_vocals(
         key = keys[idx][0]
         tgt_midi = float(ev.midi_pitch) - (5.0 if is_male else 0.0)
         clip_wav, src_midi, cons_samples = _pick_clip(bank, key, init, rime, tgt_midi, alt_offset=0)
-        note_wav = _render_single_note_audio(clip_wav, src_midi, cons_samples, tgt_midi, target_samp, ev.velocity)
+        note_wav = _render_single_note_audio(clip_wav, src_midi, cons_samples, tgt_midi, target_samp, ev.velocity, is_phrase_end=is_phrase_end)
 
         n_w = note_wav.numel()
         s1 = min(total_samples, s0 + n_w)

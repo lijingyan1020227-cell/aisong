@@ -39,6 +39,7 @@ class ParsedSongSpec:
     instrument_ids: list[int] = field(default_factory=list)
     sfx_events: list[TimelineSFXEvent] = field(default_factory=list)
     lyrics: str = ""
+    custom_lyrics: bool = False
 
 
 _BPM_RE = re.compile(r"(\d{2,3})\s*bpm", re.IGNORECASE)
@@ -162,6 +163,7 @@ def parse_one_line_prompt(
     explicit_sfx: list[str] | None = None,
     explicit_vocal: str | None = None,
     explicit_bpm: float | None = None,
+    explicit_lyrics_is_custom: bool = False,
 ) -> ParsedSongSpec:
     p_low = prompt.lower()
     dur = float(max(4.0, min(180.0, duration_sec)))
@@ -247,7 +249,7 @@ def parse_one_line_prompt(
         has_intro_cue = any(k in p_low for k in ("前奏", "開頭", "intro", "opening"))
         has_mid_cue = any(k in p_low for k in ("中段", "間奏", "drop"))
         has_outro_cue = any(k in p_low for k in ("結尾", "尾奏", "outro", "ending"))
-        intro_cap = min(4.2, max(2.8, dur * 0.14))
+        intro_cap = min(2.4, max(1.6, dur * 0.08))
         ambient_sfx = {"heavy_storm", "rain", "thunder", "wind", "ocean_waves", "wind_chime", "vinyl_crackle"}
         impact_sfx = {"sword_unsheathe", "blade_whoosh", "metal_clash"}
         for idx, sfx_name in enumerate(prose_matches):
@@ -256,25 +258,25 @@ def parse_one_line_prompt(
                 gain_sfx = 0.45
             elif has_intro_cue and (sfx_name in ambient_sfx or sfx_name in impact_sfx):
                 if sfx_name in impact_sfx:
-                    t0 = min(intro_cap - 1.2, 2.2 + 0.4 * (idx % 2))
-                    t1 = min(dur, intro_cap + 0.35)
-                    gain_sfx = 0.45
+                    t0 = max(0.4, intro_cap - 1.2 + 0.25 * (idx % 2))
+                    t1 = min(dur, intro_cap + 0.15)
+                    gain_sfx = 0.50
                 elif sfx_name == "thunder":
-                    t0, t1 = 0.6, min(dur, intro_cap + 0.2)
-                    gain_sfx = 0.45
+                    t0, t1 = 0.15, min(dur, intro_cap + 0.15)
+                    gain_sfx = 0.48
                 else:
-                    t0, t1 = 0.0, min(dur, intro_cap + 0.3)
-                    gain_sfx = 0.28
+                    t0, t1 = 0.0, min(dur, intro_cap + 0.2)
+                    gain_sfx = 0.30
             elif has_mid_cue and idx > 0:
                 t0, t1 = dur * 0.45, min(dur, dur * 0.45 + 2.5)
                 gain_sfx = 0.42
             elif idx == 0:
                 t0, t1 = 0.0, min(dur, intro_cap)
-                gain_sfx = 0.32 if sfx_name in ambient_sfx else 0.48
+                gain_sfx = 0.34 if sfx_name in ambient_sfx else 0.50
             else:
-                t0 = min(intro_cap * 0.6, 1.0 + 0.7 * idx)
-                t1 = min(dur, intro_cap + 0.4)
-                gain_sfx = 0.30 if sfx_name in ambient_sfx else 0.45
+                t0 = min(intro_cap * 0.5, 0.4 + 0.5 * idx)
+                t1 = min(dur, intro_cap + 0.2)
+                gain_sfx = 0.32 if sfx_name in ambient_sfx else 0.48
             pan = -0.25 if idx % 2 == 0 else 0.25
             sfx_events.append(
                 TimelineSFXEvent(
@@ -289,10 +291,13 @@ def parse_one_line_prompt(
 
     # Lyrics extraction / expressive vocalise fallback
     lyrics = explicit_lyrics or ""
+    matched_quote = False
     if not lyrics:
         qm = _QUOTE_LYRIC_RE.search(prompt)
         if qm:
             lyrics = (qm.group(1) or qm.group(2) or "").strip()
+            matched_quote = bool(lyrics)
+    is_custom_lyrics = bool(explicit_lyrics_is_custom or matched_quote)
 
     if not lyrics and lang != "instrumental":
         if lang == "vocalise":
@@ -316,4 +321,5 @@ def parse_one_line_prompt(
         instrument_ids=inst_ids,
         sfx_events=sfx_events,
         lyrics=lyrics,
+        custom_lyrics=is_custom_lyrics,
     )

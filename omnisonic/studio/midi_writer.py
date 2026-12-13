@@ -11,6 +11,7 @@ from omnisonic.data.symbolic_corpus import NoteEvent
 INSTRUMENT_TO_GM: dict[str, int] = {
     "electric_guitar": 30,        # Distortion Guitar
     "distorted_guitar": 30,
+    "overdriven_guitar": 29,      # Overdriven Guitar
     "clean_electric_guitar": 27,  # Electric Guitar (clean)
     "acoustic_guitar": 25,        # Acoustic Guitar (steel)
     "bass_guitar": 34,            # Electric Bass (pick)

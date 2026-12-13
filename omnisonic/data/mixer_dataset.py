@@ -89,7 +89,10 @@ class ProceduralStemSFXMixer:
             semi_diff = ((target_key - src_key + 6) % 12) - 6
             if abs(semi_diff) > 0 and abs(semi_diff) <= 3 and s.get("stem_role") != "drums":
                 try:
-                    wav = torchaudio.functional.pitch_shift(wav, self.sr, n_steps=float(semi_diff))
+                    ratio = 2.0 ** (float(semi_diff) / 12.0)
+                    orig_f = max(400, int(round(2000.0 * ratio)))
+                    wav = torchaudio.functional.resample(wav, orig_f, 2000, lowpass_filter_width=16)
+                    wav = self._fit_length(wav, target_samples)
                 except Exception:
                     pass
             gain = random.uniform(0.45, 0.85)

@@ -444,7 +444,9 @@ def studio_create(req: StudioCreateRequest, smoke: bool = False) -> dict[str, An
         seed=req.seed,
     )
     title_base = (req.title or "").strip() or auto_meta["title"]
-    lyrics = (req.lyrics or "").strip()
+    req_lyrics_clean = (req.lyrics or "").strip()
+    is_custom_lyrics = (req.ui_mode == "custom") and bool(req_lyrics_clean) and not req.instrumental
+    lyrics = req_lyrics_clean
     if req.ui_mode == "simple" or (not lyrics and not req.instrumental):
         lyrics = auto_meta["lyrics"]
     if req.instrumental:
@@ -460,6 +462,7 @@ def studio_create(req: StudioCreateRequest, smoke: bool = False) -> dict[str, An
         explicit_sfx=req.sfx,
         explicit_vocal=req.vocal_style,
         explicit_bpm=req.bpm,
+        explicit_lyrics_is_custom=is_custom_lyrics,
     )
 
     studio_ready = eng.composer_loaded and eng.vocal_ddsp_loaded
@@ -487,6 +490,7 @@ def studio_create(req: StudioCreateRequest, smoke: bool = False) -> dict[str, An
                     torch.cuda.empty_cache()
             wav_bytes = _stereo_tensor_to_wav_bytes(wav_stereo, eng.cfg.vae.sample_rate)
             lyric_timeline = studio_meta.get("lyric_timeline", [])
+            resolved_lyrics_take = studio_meta.get("resolved_lyrics") or lyrics
             engine_tag = "studio-v2.5"
         else:
             num_frames = eng.cfg.duration_to_frames(spec.duration_sec)
@@ -517,6 +521,7 @@ def studio_create(req: StudioCreateRequest, smoke: bool = False) -> dict[str, An
                     torch.cuda.empty_cache()
             wav_bytes = _stereo_tensor_to_wav_bytes(wav[0], eng.cfg.vae.sample_rate)
             lyric_timeline = []
+            resolved_lyrics_take = lyrics
             engine_tag = "raw-dit-v3"
 
         fname = f"suno_{int(time.time())}_{take_idx}_{take_seed % 10000:04d}.wav"
@@ -528,7 +533,7 @@ def studio_create(req: StudioCreateRequest, smoke: bool = False) -> dict[str, An
             "prompt": base_prompt,
             "combined_prompt": combined_prompt,
             "style_tags": (req.style_tags or "").strip() or auto_meta["style_tags"],
-            "lyrics": lyrics,
+            "lyrics": resolved_lyrics_take,
             "lyric_timeline": lyric_timeline,
             "language": spec.language,
             "vocal_style": spec.vocal_style,
@@ -581,6 +586,7 @@ def generate(req: GenerateRequest, smoke: bool = False) -> Response:
         explicit_sfx=req.sfx,
         explicit_vocal=req.vocal_style,
         explicit_bpm=req.bpm,
+        explicit_lyrics_is_custom=bool((req.lyrics or "").strip()),
     )
     studio_ready = eng.composer_loaded and eng.vocal_ddsp_loaded
     use_studio = (req.mode == "studio") and (studio_ready or allow_smoke)
@@ -645,7 +651,7 @@ def generate(req: GenerateRequest, smoke: bool = False) -> Response:
             "prompt": req.prompt,
             "combined_prompt": req.prompt,
             "style_tags": auto_meta.get("style_tags") or f"{spec.language}, {spec.vocal_style}, {', '.join(spec.instruments)}",
-            "lyrics": spec.lyrics,
+            "lyrics": studio_meta_out.get("resolved_lyrics") or spec.lyrics,
             "lyric_timeline": studio_meta_out.get("lyric_timeline", []),
             "language": spec.language,
             "vocal_style": spec.vocal_style,
