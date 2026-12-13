@@ -54,7 +54,12 @@ class _CausalBlock(nn.Module):
         mlp_h = ((int(round(d_model * 2.6667)) + 63) // 64) * 64
         self.mlp = SwiGLU(d_model, mlp_h)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward_step(
+        self,
+        x: torch.Tensor,
+        kv_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
+        pos_offset: int = 0,
+    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
         b, s, d = x.shape
         h = self.norm1(x)
         qkv = self.qkv(h).view(b, s, 3, self.n_heads, self.head_dim)
@@ -62,13 +67,32 @@ class _CausalBlock(nn.Module):
         q = self.q_norm(q).transpose(1, 2)
         k = self.k_norm(k).transpose(1, 2)
         v = v.transpose(1, 2)
-        pos = torch.arange(s, device=x.device, dtype=torch.float32)
+        pos = torch.arange(pos_offset, pos_offset + s, device=x.device, dtype=torch.float32)
         q = _rope_with_positions(q, pos)
         k = _rope_with_positions(k, pos)
-        out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        if kv_cache is not None:
+            k_buf, v_buf = kv_cache
+            end_pos = pos_offset + s
+            if end_pos <= k_buf.shape[2]:
+                k_buf[:, :, pos_offset:end_pos] = k
+                v_buf[:, :, pos_offset:end_pos] = v
+                k = k_buf[:, :, :end_pos]
+                v = v_buf[:, :, :end_pos]
+                new_cache = (k_buf, v_buf)
+            else:
+                k = torch.cat([k_buf[:, :, :pos_offset], k], dim=2)
+                v = torch.cat([v_buf[:, :, :pos_offset], v], dim=2)
+                new_cache = (k, v)
+        else:
+            new_cache = (k, v)
+        out = F.scaled_dot_product_attention(q, k, v, is_causal=(s > 1))
         x = x + self.proj(out.transpose(1, 2).contiguous().view(b, s, d))
         x = x + self.mlp(self.norm2(x))
-        return x
+        return x, new_cache
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out, _ = self.forward_step(x, kv_cache=None, pos_offset=0)
+        return out
 
 
 class ComposerGPT(nn.Module):
@@ -83,11 +107,23 @@ class ComposerGPT(nn.Module):
         self.head = nn.Linear(d_model, vocab_size, bias=False)
         self.head.weight = self.tok_emb.weight  # weight tying
 
-    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+    def forward_with_cache(
+        self,
+        input_ids: torch.Tensor,
+        kv_caches: list[tuple[torch.Tensor, torch.Tensor]] | None = None,
+        pos_offset: int = 0,
+    ) -> tuple[torch.Tensor, list[tuple[torch.Tensor, torch.Tensor]]]:
         x = self.tok_emb(input_ids)
-        for blk in self.blocks:
-            x = blk(x)
-        return self.head(self.norm(x))
+        new_caches: list[tuple[torch.Tensor, torch.Tensor]] = []
+        for idx, blk in enumerate(self.blocks):
+            c = kv_caches[idx] if kv_caches is not None else None
+            x, nc = blk.forward_step(x, kv_cache=c, pos_offset=pos_offset)
+            new_caches.append(nc)
+        return self.head(self.norm(x)), new_caches
+
+    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+        logits, _ = self.forward_with_cache(input_ids, kv_caches=None, pos_offset=0)
+        return logits
 
     @torch.no_grad()
     def generate_tokens(
@@ -102,6 +138,7 @@ class ComposerGPT(nn.Module):
         seed: int | None = None,
     ) -> list[int]:
         device = next(self.parameters()).device
+        dtype = next(self.parameters()).dtype
         gen = torch.Generator(device=device)
         if seed is not None:
             gen.manual_seed(int(seed))
@@ -115,21 +152,50 @@ class ComposerGPT(nn.Module):
         ]
         seq = list(prompt)
         scale_iv = set(SCALES.get(scale, SCALES["minor"]))
+        inst_pitch_mask = torch.zeros(self.vocab_size, dtype=torch.bool, device=device)
+        vocal_pitch_mask = torch.zeros(self.vocab_size, dtype=torch.bool, device=device)
+        for midi in range(36, 96):
+            if ((midi - root_pc) % 12) in scale_iv:
+                inst_pitch_mask[NOTE_OFFSET + midi] = True
+                if 57 <= midi <= 76:
+                    vocal_pitch_mask[NOTE_OFFSET + midi] = True
+        has_inst_mask = bool(inst_pitch_mask.any().item())
+        has_vocal_mask = bool(vocal_pitch_mask.any().item())
+        if not has_vocal_mask:
+            vocal_pitch_mask = inst_pitch_mask
+            has_vocal_mask = has_inst_mask
+
         cur_track = "lead1"
         expect_pitch = False
 
-        for _ in range(max_new_tokens):
-            inp = torch.tensor([seq[-1024:]], dtype=torch.long, device=device)
-            logits = self.forward(inp)[0, -1, :].float()
+        # Preallocate static KV buffers once to avoid repeated torch.cat reallocations
+        max_seq = len(prompt) + max_new_tokens + 2
+        kv_caches = [
+            (
+                torch.empty(1, blk.n_heads, max_seq, blk.head_dim, device=device, dtype=dtype),
+                torch.empty(1, blk.n_heads, max_seq, blk.head_dim, device=device, dtype=dtype),
+            )
+            for blk in self.blocks
+        ]
 
-            # Constrain pitched NOTE tokens to scale so melodies stay 100% harmonic
+        inp = torch.tensor([prompt], dtype=torch.long, device=device)
+        logits_seq, kv_caches = self.forward_with_cache(inp, kv_caches=kv_caches, pos_offset=0)
+        logits = logits_seq[0, -1, :].float()
+        pos_offset = len(prompt)
+        next_inp: torch.Tensor | None = None
+
+        for step in range(max_new_tokens):
+            if step > 0 and next_inp is not None:
+                logits_seq, kv_caches = self.forward_with_cache(next_inp, kv_caches=kv_caches, pos_offset=pos_offset)
+                logits = logits_seq[0, -1, :].float()
+                pos_offset += 1
+
+            # Constrain pitched NOTE tokens to scale (and human singing range for vocals)
             if expect_pitch and cur_track != "drums":
-                note_mask = torch.full_like(logits, float("-inf"))
-                for midi in range(36, 96):
-                    if ((midi - root_pc) % 12) in scale_iv:
-                        note_mask[NOTE_OFFSET + midi] = logits[NOTE_OFFSET + midi]
-                if torch.isfinite(note_mask).any():
-                    logits = note_mask
+                if cur_track == "vocal" and has_vocal_mask:
+                    logits = logits.masked_fill(~vocal_pitch_mask, float("-inf"))
+                elif cur_track != "vocal" and has_inst_mask:
+                    logits = logits.masked_fill(~inst_pitch_mask, float("-inf"))
 
             logits = logits / max(0.2, temperature)
             probs = F.softmax(logits, dim=-1)
@@ -140,7 +206,9 @@ class ComposerGPT(nn.Module):
             filtered_p = torch.where(keep, sorted_p, torch.zeros_like(sorted_p))
             filtered_p = filtered_p / filtered_p.sum().clamp(min=1e-8)
             choice = torch.multinomial(filtered_p, 1, generator=gen)
-            tok = int(sorted_idx[choice].item())
+            tok_t = sorted_idx[choice]
+            next_inp = tok_t.view(1, 1)
+            tok = int(tok_t.item())
 
             seq.append(tok)
             if TRACK_OFFSET <= tok < TRACK_OFFSET + len(TRACKS):
@@ -243,7 +311,7 @@ def tokens_to_arrangement(
             target_duration_sec,
         )
 
-    # Expand/tile Verse & Chorus bars smoothly to match target_duration_sec
+    # Expand/tile ONE dramatic song arc proportional to bars_needed (no 2-second flickering loops!)
     beats_needed = max(8.0, target_duration_sec * (bpm / 60.0))
     bars_needed = max(4, int(math.ceil(beats_needed / 4.0)))
 
@@ -253,21 +321,37 @@ def tokens_to_arrangement(
     intro_pool = [b for b in raw_bars if b[0] == "Intro"] or raw_bars[:1]
     outro_pool = [b for b in raw_bars if b[0] == "Outro"] or raw_bars[-1:]
 
+    def _tile(pool: list[tuple[str, str, list[NoteEvent]]], count: int, sec_label: str) -> list[tuple[str, str, list[NoteEvent]]]:
+        out_b = []
+        for idx in range(count):
+            _, ch, evs = pool[idx % len(pool)]
+            # Strip vocal notes from Intro and Outro so the band & SFX open/close cleanly!
+            filtered_evs = [e for e in evs if not (sec_label in ("Intro", "Outro") and e.track == "vocal")]
+            out_b.append((sec_label, ch, filtered_evs))
+        return out_b
+
     arranged_bars: list[tuple[str, str, list[NoteEvent]]] = []
-    if bars_needed <= 8:
-        arranged_bars = raw_bars[:bars_needed]
+    if bars_needed <= 6:
+        arranged_bars.extend(_tile(intro_pool, 1, "Intro"))
+        arranged_bars.extend(_tile(verse_pool, max(1, bars_needed - 3), "Verse"))
+        arranged_bars.extend(_tile(chorus_pool, 2, "Chorus"))
     else:
-        arranged_bars.extend(intro_pool[:2])
-        while len(arranged_bars) < bars_needed - 2:
-            arranged_bars.extend(verse_pool[:4])
-            if len(arranged_bars) >= bars_needed - 2:
-                break
-            arranged_bars.extend(pre_pool[:2])
-            if len(arranged_bars) >= bars_needed - 2:
-                break
-            arranged_bars.extend(chorus_pool[:4])
-        arranged_bars = arranged_bars[: bars_needed - 1]
-        arranged_bars.extend(outro_pool[:1])
+        n_intro = max(2, round(bars_needed * 0.14))
+        n_verse = max(4, round(bars_needed * 0.30))
+        n_pre = max(2, round(bars_needed * 0.14))
+        n_chorus = max(4, round(bars_needed * 0.32))
+        used = n_intro + n_verse + n_pre + n_chorus
+        if used >= bars_needed:
+            n_chorus = max(2, n_chorus - (used - bars_needed + 1))
+            used = n_intro + n_verse + n_pre + n_chorus
+        n_outro = max(1, bars_needed - used)
+
+        arranged_bars.extend(_tile(intro_pool, n_intro, "Intro"))
+        arranged_bars.extend(_tile(verse_pool, n_verse, "Verse"))
+        arranged_bars.extend(_tile(pre_pool, n_pre, "PreChorus"))
+        arranged_bars.extend(_tile(chorus_pool, n_chorus, "Chorus"))
+        arranged_bars.extend(_tile(outro_pool, n_outro, "Outro"))
+        arranged_bars = arranged_bars[:bars_needed]
 
     all_events: list[NoteEvent] = []
     chords_per_bar: list[str] = []
@@ -295,6 +379,20 @@ def tokens_to_arrangement(
                 cand = pitch + step
                 if ((cand - root_pc) % 12) in scale_iv:
                     pitch = cand
+            if ev.track == "vocal":
+                lo, hi = (57, 71) if sec_name == "Verse" else ((59, 73) if sec_name == "PreChorus" else (62, 76))
+                while pitch > hi:
+                    pitch -= 12
+                while pitch < lo:
+                    pitch += 12
+                if ((pitch - root_pc) % 12) not in scale_iv:
+                    best = pitch
+                    best_d = 99
+                    for cand in range(lo, hi + 1):
+                        if ((cand - root_pc) % 12) in scale_iv and abs(cand - pitch) < best_d:
+                            best_d = abs(cand - pitch)
+                            best = cand
+                    pitch = best
             all_events.append(
                 NoteEvent(
                     track=ev.track,
@@ -333,12 +431,42 @@ def tokens_to_arrangement(
     )
 
 
+_ARR_CACHE: dict[tuple, MultiTrackArrangement] = {}
+
+
+def _clone_arrangement(arr: MultiTrackArrangement) -> MultiTrackArrangement:
+    return MultiTrackArrangement(
+        genre=arr.genre,
+        scale=arr.scale,
+        root_pc=arr.root_pc,
+        bpm=arr.bpm,
+        total_bars=arr.total_bars,
+        section_bars=list(arr.section_bars),
+        chords_per_bar=list(arr.chords_per_bar),
+        events=[
+            NoteEvent(
+                track=e.track,
+                start_beat=e.start_beat,
+                duration_beats=e.duration_beats,
+                midi_pitch=e.midi_pitch,
+                velocity=e.velocity,
+                section=e.section,
+            )
+            for e in arr.events
+        ],
+    )
+
+
 def compose_arrangement(
     composer: ComposerGPT,
     spec: ParsedSongSpec,
     seed: int | None = None,
 ) -> MultiTrackArrangement:
     genre, scale = _infer_genre_and_scale(spec)
+    cache_key = (id(composer), genre, scale, round(spec.bpm, 2), round(spec.duration_sec, 2), seed)
+    if seed is not None and cache_key in _ARR_CACHE:
+        return _clone_arrangement(_ARR_CACHE[cache_key])
+
     rng = random.Random(seed)
     root_pc = rng.choice([0, 2, 4, 5, 7, 9, 11])
     toks = composer.generate_tokens(
@@ -351,4 +479,9 @@ def compose_arrangement(
         top_p=0.92,
         seed=seed,
     )
-    return tokens_to_arrangement(toks, genre, scale, root_pc, spec.bpm, spec.duration_sec)
+    arr = tokens_to_arrangement(toks, genre, scale, root_pc, spec.bpm, spec.duration_sec)
+    if seed is not None:
+        if len(_ARR_CACHE) >= 32:
+            _ARR_CACHE.pop(next(iter(_ARR_CACHE)))
+        _ARR_CACHE[cache_key] = _clone_arrangement(arr)
+    return arr

@@ -133,6 +133,10 @@ def write_midi_file(
     note_msgs.append((0, bytes([0xB0 | ch, 10, max(0, min(127, pan))])))  # Pan
     note_msgs.append((0, bytes([0xB0 | ch, 7, 115])))                      # Volume
     note_msgs.append((0, bytes([0xB0 | ch, 11, 115])))                     # Expression
+    if ch != 9:
+        note_msgs.append((0, bytes([0xB0 | ch, 91, 45])))                  # Studio Reverb Send
+        if gm_program not in (34, 36, 38, 39):
+            note_msgs.append((0, bytes([0xB0 | ch, 93, 24])))              # Stereo Chorus Width
 
     for ev in events:
         t_on = max(0, int(round(ev.start_beat * tpb)))

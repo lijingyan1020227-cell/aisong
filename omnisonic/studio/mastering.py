@@ -36,14 +36,74 @@ def _stereo_plate_reverb(wav: torch.Tensor, sr: int = 44100, wet: float = 0.20) 
     return (1.0 - wet) * wav + wet * (acc / 1.5)
 
 
+def _fft_filter(
+    wav: torch.Tensor,
+    sr: int = 44100,
+    hp_hz: float | None = None,
+    lp_hz: float | None = None,
+    lp_order: int = 4,
+    bells: tuple[tuple[float, float, float], ...] = (),
+) -> torch.Tensor:
+    """Zero-phase FFT Butterworth high/low-pass + parametric bell EQ over [C, L] audio."""
+    n = wav.shape[-1]
+    if n < 16:
+        return wav
+    spec = torch.fft.rfft(wav, dim=-1)
+    freqs = torch.fft.rfftfreq(n, d=1.0 / float(sr), device=wav.device, dtype=torch.float32)
+    gain = torch.ones_like(freqs)
+    if hp_hz is not None and hp_hz > 0.0:
+        gain = gain / torch.sqrt(1.0 + (hp_hz / freqs.clamp(min=1.0)) ** 8)
+        gain[0] = 0.0
+    if lp_hz is not None and lp_hz > 0.0:
+        gain = gain / torch.sqrt(1.0 + (freqs / lp_hz) ** (2 * lp_order))
+    for fc, q, db_gain in bells:
+        lin_delta = (10.0 ** (db_gain / 20.0)) - 1.0
+        bw = max(40.0, fc / max(0.3, q))
+        shape = 1.0 / (1.0 + ((freqs - fc) / bw) ** 2)
+        gain = gain * torch.clamp(1.0 + lin_delta * shape, min=0.15)
+    return torch.fft.irfft(spec * gain.unsqueeze(0), n=n, dim=-1)
+
+
 def _guitar_amp_and_haas(wav: torch.Tensor, sr: int = 44100) -> torch.Tensor:
-    """Soft asymmetric tube overdrive + stereo Haas doubling for electric guitars."""
-    driven = torch.tanh(wav * 2.2) * 0.65
+    """Tube overdrive + 4x12 speaker cabinet low-pass (4.2kHz) + stereo Haas doubling."""
+    tight = _fft_filter(wav, sr, hp_hz=115.0)
+    driven = torch.tanh(tight * 1.9) * 0.65
+    # 6th-order 4x12 guitar cabinet rolloff kills harsh 6-16kHz GM MIDI distortion buzz
+    cab = _fft_filter(driven, sr, hp_hz=105.0, lp_hz=4200.0, lp_order=6, bells=((2600.0, 1.4, -2.5),))
     d = int(0.011 * sr)
-    r = torch.zeros_like(driven[1])
-    if d < driven.shape[-1]:
-        r[d:] = driven[1, :-d]
-    return torch.stack([driven[0], r], dim=0)
+    r = torch.zeros_like(cab[1])
+    if d < cab.shape[-1]:
+        r[d:] = cab[1, :-d]
+    return torch.stack([cab[0], r], dim=0)
+
+
+def _studio_vocal_chain(ddsp_vox: torch.Tensor, sr: int, sec_per_beat: float) -> torch.Tensor:
+    """Studio vocal channel strip: HPF + mud cut + 3.1kHz presence + fast leveling comp + warm reverb."""
+    # 1. Subtractive & Presence EQ
+    eq_vox = _fft_filter(
+        ddsp_vox,
+        sr,
+        hp_hz=95.0,
+        lp_hz=13500.0,
+        lp_order=3,
+        bells=(
+            (280.0, 1.4, -2.5),   # Clean low-mid boxiness
+            (3100.0, 1.3, 3.0),   # Upfront vocal presence
+            (7500.0, 1.2, 2.0),   # Breath & consonant clarity
+        ),
+    )
+    # 2. Fast RMS Leveling Compressor (soft 3:1 above threshold so every lyric syllable sits forward)
+    env_raw = eq_vox.abs().mean(dim=0)
+    win = max(1, int(0.025 * sr))
+    env = torch.nn.functional.avg_pool1d(env_raw.view(1, 1, -1), kernel_size=win, stride=1, padding=win // 2).view(-1)[: eq_vox.shape[-1]]
+    thresh = float(max(0.04, env.mean().item() * 1.15))
+    gain = torch.where(env > thresh, (thresh + (env - thresh) * 0.33) / env.clamp(min=1e-5), torch.ones_like(env))
+    comp_vox = eq_vox * gain.unsqueeze(0)
+    dry_vox = _rms_normalize(comp_vox, 0.285)
+    # 3. Low-passed stereo plate reverb tail so ambience never blurs consonant diction
+    wet_src = _fft_filter(dry_vox, sr, hp_hz=250.0, lp_hz=3500.0, lp_order=3)
+    rev_full = _stereo_plate_reverb(wet_src, sr, wet=1.0) - wet_src * 0.0
+    return dry_vox + (rev_full - wet_src) * 0.16
 
 
 def _rms_normalize(wav: torch.Tensor, target_rms: float) -> torch.Tensor:
@@ -113,8 +173,8 @@ def _humanize_and_enrich_events(
             )
     by_track["chords"] = enriched_chords
 
-    # Inject 2-octave pentatonic glissando sweep leading into each Chorus downbeat!
-    scale_iv = SCALES.get("pentatonic_minor", (0, 3, 5, 7, 10))
+    # Inject 2-octave scale-locked glissando sweep leading into each Chorus downbeat!
+    scale_iv = SCALES.get(arr.scale, (0, 3, 5, 7, 10))
     for sec_name, b0, _ in arr.section_bars:
         if sec_name == "Chorus" and b0 > 0:
             drop_beat = b0 * 4.0
@@ -251,36 +311,31 @@ def render_full_studio_song(
     drums_stem = torch.zeros(2, total_samples, dtype=torch.float32)
 
     if need_inst:
-        lead1_stem = _rms_normalize(render_instrument_stem(by_track["lead1"], lead1_inst, spec.bpm, total_samples, sr, pan=42), 0.11)
+        lead1_stem = _rms_normalize(render_instrument_stem(by_track["lead1"], lead1_inst, spec.bpm, total_samples, sr, pan=28), 0.068)
         if "electric_guitar" in lead1_inst or "distorted_guitar" in lead1_inst:
             lead1_stem = _guitar_amp_and_haas(lead1_stem, sr)
-        lead2_stem = _rms_normalize(render_instrument_stem(by_track["lead2"], lead2_inst, spec.bpm, total_samples, sr, pan=88), 0.09)
-        chords_stem = _rms_normalize(render_instrument_stem(by_track["chords"], chords_inst, spec.bpm, total_samples, sr, pan=64), 0.10)
-        bass_stem = _rms_normalize(render_instrument_stem(by_track["bass"], bass_inst, spec.bpm, total_samples, sr, pan=64), 0.14)
+        lead2_stem = _rms_normalize(render_instrument_stem(by_track["lead2"], lead2_inst, spec.bpm, total_samples, sr, pan=100), 0.058)
+        chords_stem = _rms_normalize(render_instrument_stem(by_track["chords"], chords_inst, spec.bpm, total_samples, sr, pan=64), 0.062)
+        bass_stem = _rms_normalize(render_instrument_stem(by_track["bass"], bass_inst, spec.bpm, total_samples, sr, pan=64), 0.095)
         chorus_chords = [ev for ev in by_track["chords"] if ev.section == "Chorus"]
         if chorus_chords:
-            choir_pad = _rms_normalize(render_instrument_stem(chorus_chords, "choir_pad", spec.bpm, total_samples, sr, pan=64), 0.07)
+            choir_pad = _rms_normalize(render_instrument_stem(chorus_chords, "choir_pad", spec.bpm, total_samples, sr, pan=64), 0.045)
 
     if need_drums:
-        drums_stem = _rms_normalize(render_instrument_stem(by_track["drums"], "rock_drums", spec.bpm, total_samples, sr, is_drums=True, pan=64), 0.15)
+        drums_stem = _rms_normalize(render_instrument_stem(by_track["drums"], "rock_drums", spec.bpm, total_samples, sr, is_drums=True, pan=64), 0.105)
 
     vocal_stem = torch.zeros(2, total_samples, dtype=torch.float32)
     if need_vocals and spec.language != "instrumental" and by_track["vocal"]:
-        oct_shift = -12 if "male" in spec.vocal_style else 0
-        sf2_vox_main = render_expressive_vocal_sf2(
-            by_track["vocal"], spec.bpm, total_samples, sr, gm_program=53, octave_shift=oct_shift, pan=62
+        ddsp_vox = render_expressive_vocals(
+            vocal_model,
+            by_track["vocal"],
+            spec,
+            total_samples,
+            sr,
+            root_pc=arr.root_pc,
+            scale=arr.scale,
         )
-        sf2_vox_air = render_expressive_vocal_sf2(
-            by_track["vocal"], spec.bpm, total_samples, sr, gm_program=85, octave_shift=oct_shift, pan=66
-        )
-        ddsp_vox = render_expressive_vocals(vocal_model, by_track["vocal"], spec, total_samples, sr)
-        if sf2_vox_main.abs().max().item() > 1e-4:
-            sf2_blend = _rms_normalize(0.68 * sf2_vox_main + 0.32 * sf2_vox_air, 0.14)
-            ddsp_norm = _rms_normalize(ddsp_vox, 0.11)
-            vocal_stem = _rms_normalize(0.62 * sf2_blend + 0.38 * ddsp_norm, 0.15)
-        else:
-            vocal_stem = _rms_normalize(ddsp_vox, 0.15)
-        vocal_stem = _stereo_plate_reverb(vocal_stem, sr, wet=0.22)
+        vocal_stem = _studio_vocal_chain(ddsp_vox, sr, sec_per_beat)
 
     chorus_bar = next((sb[1] for sb in arr.section_bars if sb[0] == "Chorus"), None)
     chorus_start_sec = (chorus_bar * 4.0 * sec_per_beat) if chorus_bar is not None else None
@@ -288,13 +343,29 @@ def render_full_studio_song(
     if need_sfx:
         sfx_stem = render_sfx_timeline(spec.sfx_events, chorus_start_sec, total_samples, sr, seed=seed)
 
+    # Kick-to-Bass Sidechain Ducking (<120Hz drum punch carves sub pocket in bass)
+    if need_inst and need_drums and bass_stem.abs().max() > 1e-6 and drums_stem.abs().max() > 1e-6:
+        kick_low = _fft_filter(drums_stem, sr, lp_hz=120.0, lp_order=4).abs().mean(dim=0)
+        k_win = max(1, int(0.030 * sr))
+        k_env = torch.nn.functional.avg_pool1d(kick_low.view(1, 1, -1), kernel_size=k_win, stride=1, padding=k_win // 2).view(-1)[:total_samples]
+        k_norm = k_env / max(0.05, float(k_env.max().item()))
+        bass_stem = bass_stem * (1.0 - torch.clamp(k_norm * 0.42, 0.0, 0.42)).unsqueeze(0)
+
     inst_mid = lead1_stem + lead2_stem + chords_stem + choir_pad
+    if need_inst and inst_mid.abs().max() > 1e-6:
+        # Clean sub-130Hz rumble from melodic stems + subtle 2.9kHz presence pocket for singer clarity
+        bells = ((2900.0, 1.3, -3.0),) if (spec.language != "instrumental") else ()
+        inst_mid = _fft_filter(inst_mid, sr, hp_hz=130.0, bells=bells)
+
     if stem_only is None and spec.language != "instrumental" and need_inst:
+        # Mid-Channel Vocal Pocket Ducking: carve -6.5dB center pocket for human lead vocals while keeping Side stereo wide!
         v_env = vocal_stem.abs().mean(dim=0)
-        kernel = max(1, int(0.04 * sr))
+        kernel = max(1, int(0.035 * sr))
         v_smooth = torch.nn.functional.avg_pool1d(v_env.view(1, 1, -1), kernel_size=kernel, stride=1, padding=kernel // 2).view(-1)[:total_samples]
-        duck = 1.0 - torch.clamp(v_smooth * 2.5, 0.0, 0.30)
-        inst_mid = inst_mid * duck.unsqueeze(0)
+        duck = 1.0 - torch.clamp(v_smooth * 3.2, 0.0, 0.53)
+        mid_ch = 0.5 * (inst_mid[0] + inst_mid[1]) * duck
+        side_ch = 0.5 * (inst_mid[0] - inst_mid[1])
+        inst_mid = torch.stack([mid_ch + side_ch, mid_ch - side_ch], dim=0)
 
     if need_inst:
         inst_mid = _stereo_plate_reverb(inst_mid, sr, wet=0.18)
@@ -313,7 +384,7 @@ def render_full_studio_song(
             dyn_env[s0:s1] = torch.linspace(0.95, 0.45, max(1, s1 - s0))
 
     if stem_only == "vocals":
-        out_audio = _mastering_chain(vocal_stem * dyn_env.unsqueeze(0), target_rms=0.16) if vocal_stem.abs().max() > 1e-6 else vocal_stem
+        out_audio = _mastering_chain(vocal_stem * dyn_env.unsqueeze(0), target_rms=0.205) if vocal_stem.abs().max() > 1e-6 else vocal_stem
     elif stem_only == "instrumental":
         out_audio = _mastering_chain((inst_mid + bass_stem + drums_stem) * dyn_env.unsqueeze(0))
     elif stem_only == "drums":

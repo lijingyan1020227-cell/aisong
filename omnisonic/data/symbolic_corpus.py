@@ -193,31 +193,57 @@ def generate_training_song_tokens(rng: random.Random | None = None, max_len: int
             toks.append(BAR_ID)
             toks.append(chord_token(cname))
 
-            # 1. Vocal track (active in Verse, PreChorus, Chorus)
+            # 1. Vocal track (active ONLY in Verse, PreChorus, Chorus — Call-Response-Climb-Cadence!)
             if sec_name in ("Verse", "PreChorus", "Chorus"):
                 toks.append(track_token("vocal"))
-                base_oct = 72 if sec_name == "Chorus" else 65
-                vel_v = 6 if sec_name == "Chorus" else 4
-                positions = [0, 4, 8, 12] if sec_name == "Verse" else [0, 3, 6, 8, 10, 12, 14]
-                if sec_name == "PreChorus":
-                    positions = [0, 4, 8, 10, 12]
-                for idx_p, pos in enumerate(positions):
-                    pitch = _snap_to_scale(
-                        base_oct + root_pc + triad[idx_p % 3] + (motif_offsets[idx_p % 4] if sec_name == "Chorus" else 0),
-                        root_pc,
-                        scale_iv,
-                    )
-                    dur = 4 if pos % 4 == 0 and idx_p == len(positions) - 1 else 2
+                base_oct = 64 if sec_name == "Chorus" else 60
+                vel_v = 7 if sec_name == "Chorus" else 5
+                if sec_name == "Verse":
+                    # Varied melodic phrasing with breath space at end of phrase (pos 10..15 open for guitar/guzheng fill)
+                    patterns = [
+                        [(0, 2), (2, 2), (4, 3), (7, 3)],
+                        [(0, 3), (3, 1), (4, 2), (6, 4)],
+                        [(0, 2), (2, 4), (6, 2), (8, 3)],
+                    ]
+                elif sec_name == "PreChorus":
+                    patterns = [
+                        [(0, 2), (2, 2), (4, 2), (6, 2), (8, 4)],
+                        [(0, 3), (3, 3), (6, 2), (8, 2), (10, 4)],
+                    ]
+                else:
+                    # Soaring Chorus hook across full bar
+                    patterns = [
+                        [(0, 3), (3, 3), (6, 2), (8, 2), (10, 2), (12, 4)],
+                        [(0, 2), (2, 2), (4, 4), (8, 2), (10, 2), (12, 4)],
+                    ]
+                pat = patterns[bar_idx % len(patterns)]
+                for idx_p, (pos, dur) in enumerate(pat):
+                    climb = (idx_p % 4) * 2 if sec_name == "Chorus" else (idx_p % 3)
+                    raw_pitch = base_oct + root_pc + triad[idx_p % 3] + climb + (motif_offsets[idx_p % 4] if sec_name == "Chorus" else 0)
+                    while raw_pitch > 76:
+                        raw_pitch -= 12
+                    while raw_pitch < 57:
+                        raw_pitch += 12
+                    pitch = _snap_to_scale(raw_pitch, root_pc, scale_iv)
+                    pitch = max(57, min(76, pitch))
                     toks.extend([POS_OFFSET + pos, NOTE_OFFSET + pitch, DUR_OFFSET + (dur - 1), VEL_OFFSET + vel_v])
 
-            # 2. Lead 1 (Electric guitar / Guzheng / Piano motif)
+            # 2. Lead 1 (Electric guitar / Guzheng / Piano: full hook in Intro/Outro, breath-gap fills in Verse!)
             toks.append(track_token("lead1"))
-            lead_pos = [0, 2, 4, 6, 8, 10, 12, 14] if genre in ("ancient_cn", "anime_rock") else [0, 4, 8, 12]
+            if sec_name in ("Intro", "Outro"):
+                lead_pos = [0, 2, 4, 6, 8, 10, 12, 14] if genre in ("ancient_cn", "anime_rock") else [0, 4, 8, 12]
+                oct_l = 67
+            elif sec_name == "Verse":
+                # Only call-and-response fills in the vocal breath gap (pos 10..14) so singer stays clear!
+                lead_pos = [10, 12, 14]
+                oct_l = 60
+            else:
+                lead_pos = [0, 4, 8, 12]
+                oct_l = 72 if sec_name == "Chorus" else 62
             for idx_p, pos in enumerate(lead_pos):
-                oct_l = 72 if sec_name == "Chorus" else 60
                 pitch = _snap_to_scale(oct_l + root_pc + triad[idx_p % 3], root_pc, scale_iv)
-                dur = 2 if len(lead_pos) == 8 else 4
-                vel_l = 6 if sec_name == "Chorus" else 4
+                dur = 2 if len(lead_pos) != 4 else 4
+                vel_l = 5 if sec_name in ("Intro", "Chorus") else 3
                 toks.extend([POS_OFFSET + pos, NOTE_OFFSET + pitch, DUR_OFFSET + (dur - 1), VEL_OFFSET + vel_l])
 
             # 3. Lead 2 (Cello / Strings counter-melody)
