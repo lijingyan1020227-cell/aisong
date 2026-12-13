@@ -291,19 +291,31 @@ class ComposerGPT(nn.Module):
 
 def _infer_genre_and_scale(spec: ParsedSongSpec) -> tuple[str, str]:
     p = spec.raw_prompt.lower()
-    if any(k in p for k in ("古風", "中國風", "武俠", "古箏", "二胡", "琵琶", "尺八")):
-        return "ancient_cn", "pentatonic_minor"
+    # Match high-energy modern genres BEFORE fusion instruments (e.g. "燃系搖滾 + 古箏" -> anime_rock)
     if any(k in p for k in ("日系", "動漫", "燃系", "anime")):
         return "anime_rock", "minor"
-    if any(k in p for k in ("搖滾", "rock", "金屬", "metal")):
+    if any(k in p for k in ("搖滾", "rock", "金屬", "metal", "拔刀")):
         return "rock", "minor"
-    if any(k in p for k in ("交響", "史詩", "orchestra", "epic")):
-        return "orchestral", "harmonic_minor"
     if any(k in p for k in ("電音", "edm", "cyber", "賽博")):
         return "edm", "minor"
+    if any(k in p for k in ("古風", "中國風", "武俠", "古箏", "二胡", "琵琶", "尺八")):
+        return "ancient_cn", "pentatonic_minor"
+    if any(k in p for k in ("交響", "史詩", "orchestra", "epic")):
+        return "orchestral", "harmonic_minor"
     if any(k in p for k in ("抒情", "ballad", "鋼琴", "治癒")):
         return "ballad", "major"
     return "pop", "minor"
+
+
+_FOUR_BAR_PROGS: dict[str, list[str]] = {
+    "anime_rock": ["VI", "VII", "v", "vi"],
+    "rock": ["i", "VI", "III", "VII"],
+    "pop": ["I", "V", "vi", "IV"],
+    "ballad": ["I", "V", "vi", "iii"],
+    "ancient_cn": ["i", "VI", "iv", "v"],
+    "orchestral": ["i", "VI", "iv", "V"],
+    "edm": ["i", "VI", "III", "VII"],
+}
 
 
 def tokens_to_arrangement(
@@ -380,17 +392,43 @@ def tokens_to_arrangement(
     beats_needed = max(8.0, target_duration_sec * (bpm / 60.0))
     bars_needed = max(4, int(math.ceil(beats_needed / 4.0)))
 
-    verse_pool = [b for b in raw_bars if b[0] == "Verse"] or raw_bars[:2]
-    pre_pool = [b for b in raw_bars if b[0] == "PreChorus"] or verse_pool[:1]
-    chorus_pool = [b for b in raw_bars if b[0] == "Chorus"] or raw_bars[-2:]
+    # Filter vocal section pools strictly to bars WITH active singing (>= 3 vocal notes) so Verse/Chorus never drop silent!
+    scale_iv = SCALES.get(scale, SCALES["minor"])
+    scale_notes_vox = [m for m in range(57, 77) if ((m - root_pc) % 12) in scale_iv] or list(range(60, 73))
+
+    def _ensure_vocal_bar(b: tuple[str, str, list[NoteEvent]], sec_tag: str, variant: int) -> tuple[str, str, list[NoteEvent]]:
+        _, ch, evs = b
+        v_evs = [e for e in evs if e.track == "vocal"]
+        if len(v_evs) >= 3:
+            return b
+        # Synthesize expressive 5-note melodic phrase using scale notes so singing never drops out
+        pats = [
+            [(0.0, 0.5), (0.5, 0.5), (1.0, 0.75), (1.75, 0.5), (2.25, 1.0)],
+            [(0.0, 0.75), (0.75, 0.5), (1.25, 0.5), (1.75, 0.75), (2.5, 1.0)],
+        ]
+        pat = pats[variant % len(pats)]
+        base_i = min(len(scale_notes_vox) - 5, 3 if sec_tag == "Chorus" else 1)
+        synth_v = [
+            NoteEvent("vocal", st, dur, scale_notes_vox[max(0, min(len(scale_notes_vox) - 1, base_i + (k % 4)))], 108 if sec_tag == "Chorus" else 92, sec_tag)
+            for k, (st, dur) in enumerate(pat)
+        ]
+        keep = [e for e in evs if e.track != "vocal"] + synth_v
+        return (sec_tag, ch, keep)
+
+    raw_vocal_bars = [b for b in raw_bars if sum(1 for e in b[2] if e.track == "vocal") >= 3]
+    verse_pool = [b for b in raw_bars if b[0] == "Verse" and sum(1 for e in b[2] if e.track == "vocal") >= 3] or raw_vocal_bars[:2] or [_ensure_vocal_bar(raw_bars[0], "Verse", 0)]
+    pre_pool = [b for b in raw_bars if b[0] == "PreChorus" and sum(1 for e in b[2] if e.track == "vocal") >= 3] or verse_pool[:1]
+    chorus_pool = [b for b in raw_bars if b[0] == "Chorus" and sum(1 for e in b[2] if e.track == "vocal") >= 3] or raw_vocal_bars[-2:] or [_ensure_vocal_bar(raw_bars[-1], "Chorus", 1)]
     intro_pool = [b for b in raw_bars if b[0] == "Intro"] or raw_bars[:1]
     outro_pool = [b for b in raw_bars if b[0] == "Outro"] or raw_bars[-1:]
+
+    prog4 = _FOUR_BAR_PROGS.get(genre, ["i", "VI", "III", "VII"])
 
     def _tile(pool: list[tuple[str, str, list[NoteEvent]]], count: int, sec_label: str) -> list[tuple[str, str, list[NoteEvent]]]:
         out_b = []
         for idx in range(count):
-            _, ch, evs = pool[idx % len(pool)]
-            # Strip vocal notes from Intro and Outro so the band & SFX open/close cleanly!
+            _, _, evs = pool[idx % len(pool)]
+            ch = prog4[idx % len(prog4)]
             filtered_evs = [e for e in evs if not (sec_label in ("Intro", "Outro") and e.track == "vocal")]
             out_b.append((sec_label, ch, filtered_evs))
         return out_b
@@ -401,10 +439,11 @@ def tokens_to_arrangement(
         arranged_bars.extend(_tile(verse_pool, max(1, bars_needed - 3), "Verse"))
         arranged_bars.extend(_tile(chorus_pool, 2, "Chorus"))
     else:
-        n_intro = max(2, round(bars_needed * 0.14))
+        # Compact 2-bar intro on <=45s songs so real vocals enter promptly at ~3.2s
+        n_intro = 2 if bars_needed <= 26 else max(2, round(bars_needed * 0.12))
         n_verse = max(4, round(bars_needed * 0.30))
         n_pre = max(2, round(bars_needed * 0.14))
-        n_chorus = max(4, round(bars_needed * 0.32))
+        n_chorus = max(4, round(bars_needed * 0.34))
         used = n_intro + n_verse + n_pre + n_chorus
         if used >= bars_needed:
             n_chorus = max(2, n_chorus - (used - bars_needed + 1))
@@ -424,8 +463,15 @@ def tokens_to_arrangement(
     prev_sec = None
     sec_start = 0
 
-    scale_iv = SCALES.get(scale, SCALES["minor"])
     seen_sec_bars: dict[str, int] = {}
+
+    def _shift_in_scale(p_val: int, deg_shift: int, lo_b: int, hi_b: int) -> int:
+        scale_pitches = [m for m in range(lo_b, hi_b + 1) if ((m - root_pc) % 12) in scale_iv]
+        if not scale_pitches:
+            return max(lo_b, min(hi_b, p_val))
+        nearest_i = min(range(len(scale_pitches)), key=lambda i: abs(scale_pitches[i] - p_val))
+        tgt_i = max(0, min(len(scale_pitches) - 1, nearest_i + deg_shift))
+        return scale_pitches[tgt_i]
 
     for b_idx, (sec_name, chord_name, evs) in enumerate(arranged_bars):
         rep_count = seen_sec_bars.get(sec_name, 0)
@@ -436,28 +482,20 @@ def tokens_to_arrangement(
                 section_bars.append((prev_sec, sec_start, b_idx))
             prev_sec = sec_name
             sec_start = b_idx
+        phrase_step = rep_count % 4
         for ev in evs:
             pitch = ev.midi_pitch
-            # Apply subtle scale-locked phrase contour variation on repeated bars
-            if ev.track in ("vocal", "lead1") and rep_count >= 2 and (rep_count % 2 == 1) and ev.start_beat >= 2.0:
-                step = 2 if (b_idx % 2 == 0) else -2
-                cand = pitch + step
-                if ((cand - root_pc) % 12) in scale_iv:
-                    pitch = cand
-            if ev.track == "vocal":
-                lo, hi = (57, 71) if sec_name == "Verse" else ((59, 73) if sec_name == "PreChorus" else (62, 76))
-                while pitch > hi:
-                    pitch -= 12
-                while pitch < lo:
-                    pitch += 12
-                if ((pitch - root_pc) % 12) not in scale_iv:
-                    best = pitch
-                    best_d = 99
-                    for cand in range(lo, hi + 1):
-                        if ((cand - root_pc) % 12) in scale_iv and abs(cand - pitch) < best_d:
-                            best_d = abs(cand - pitch)
-                            best = cand
-                    pitch = best
+            if ev.track in ("vocal", "lead1"):
+                lo_b, hi_b = ((57, 71) if sec_name == "Verse" else ((59, 73) if sec_name == "PreChorus" else (62, 76))) if ev.track == "vocal" else (55, 76)
+                # 4-bar melodic contour development (A - A' lift - B peak climb - C cadence resolution)
+                if phrase_step == 1 and ev.start_beat >= 1.5:
+                    pitch = _shift_in_scale(pitch, 1, lo_b, hi_b)
+                elif phrase_step == 2:
+                    pitch = _shift_in_scale(pitch, 2, lo_b, hi_b)
+                elif phrase_step == 3:
+                    pitch = _shift_in_scale(pitch, -1 if ev.start_beat >= 2.0 else 0, lo_b, hi_b)
+                else:
+                    pitch = _shift_in_scale(pitch, 0, lo_b, hi_b)
             all_events.append(
                 NoteEvent(
                     track=ev.track,

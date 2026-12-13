@@ -174,7 +174,9 @@ def load_real_vocal_melody_motifs() -> list[list[tuple[int, int, int]]]:
             pass
 
     motifs: list[list[tuple[int, int, int]]] = []
-    real_dir = Path("data_cache/raw/normalized/real_vocals")
+    real_dir = Path("data_cache/raw/normalized/opencpop_clean")
+    if not real_dir.exists() or not any(real_dir.glob("*.wav")):
+        real_dir = Path("data_cache/raw/normalized/vocals")
     if real_dir.exists():
         try:
             import numpy as np

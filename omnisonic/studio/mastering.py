@@ -106,6 +106,29 @@ def _studio_vocal_chain(ddsp_vox: torch.Tensor, sr: int, sec_per_beat: float) ->
     return dry_vox + (rev_full - wet_src) * 0.16
 
 
+def _clamp_events_register(events: list[NoteEvent], lo_midi: int, hi_midi: int) -> list[NoteEvent]:
+    """Octave-folds instrument pitches into natural warm register (eliminates screechy MIDI 89+ guitar/piano highs)."""
+    out: list[NoteEvent] = []
+    for ev in events:
+        p = int(ev.midi_pitch)
+        while p > hi_midi:
+            p -= 12
+        while p < lo_midi:
+            p += 12
+        p = max(lo_midi, min(hi_midi, p))
+        out.append(
+            NoteEvent(
+                track=ev.track,
+                start_beat=ev.start_beat,
+                duration_beats=ev.duration_beats,
+                midi_pitch=p,
+                velocity=ev.velocity,
+                section=ev.section,
+            )
+        )
+    return out
+
+
 def _rms_normalize(wav: torch.Tensor, target_rms: float) -> torch.Tensor:
     rms = wav.pow(2).mean().sqrt().item()
     if rms < 1e-6:
@@ -287,16 +310,25 @@ def render_full_studio_song(
 
     _humanize_and_enrich_events(by_track, arr, spec.bpm, seed=seed)
 
-    # Assign user-requested instruments onto lead1, lead2, chords, bass
+    # Assign user-requested instruments strictly by musical role & clamp registers cleanly
     insts = list(spec.instruments) or ["piano", "electric_guitar", "cello", "bass_guitar"]
-    non_drum_insts = [i for i in insts if "drum" not in i and i != "taiko"]
+    non_drum_insts = [i for i in insts if "drum" not in i and i != "taiko" and "bass" not in i]
     if not non_drum_insts:
         non_drum_insts = ["electric_guitar", "cello", "piano"]
 
-    lead1_inst = non_drum_insts[0]
-    lead2_inst = non_drum_insts[1] if len(non_drum_insts) > 1 else "string_ensemble"
-    chords_inst = non_drum_insts[2] if len(non_drum_insts) > 2 else "grand_piano"
-    bass_inst = "synth_bass_808" if "808" in spec.raw_prompt or "電音" in spec.raw_prompt.lower() else "bass_guitar"
+    # Featured solo goes on lead1; polyphonic band harmony goes on chords (never plucked guzheng block chords!)
+    melodic_priority = ("guzheng", "koto", "violin", "solo_violin", "erhu", "dizi", "flute", "synth_lead", "electric_guitar", "piano")
+    lead1_inst = next((m for m in melodic_priority if m in non_drum_insts), non_drum_insts[0])
+    rem_insts = [i for i in non_drum_insts if i != lead1_inst]
+    lead2_inst = next((i for i in ("cello", "solo_cello", "string_ensemble", "erhu", "viola") if i in rem_insts), rem_insts[0] if rem_insts else "cello")
+    is_rock_or_anime = arr.genre in ("rock", "anime_rock") or any("guitar" in i for i in insts)
+    chords_inst = "warm_pad" if arr.genre == "edm" else "grand_piano"
+    bass_inst = "synth_bass_808" if "808" in spec.raw_prompt or "電音" in spec.raw_prompt.lower() or arr.genre == "edm" else "bass_guitar"
+
+    lead1_evs = _clamp_events_register(by_track["lead1"], 55, 76)
+    lead2_evs = _clamp_events_register(by_track["lead2"], 48, 65)
+    chord_evs = _clamp_events_register(by_track["chords"], 48, 70)
+    bass_evs = _clamp_events_register(by_track["bass"], 31, 50)
 
     need_inst = stem_only in (None, "instrumental")
     need_drums = stem_only in (None, "instrumental", "drums")
@@ -311,18 +343,27 @@ def render_full_studio_song(
     drums_stem = torch.zeros(2, total_samples, dtype=torch.float32)
 
     if need_inst:
-        lead1_stem = _rms_normalize(render_instrument_stem(by_track["lead1"], lead1_inst, spec.bpm, total_samples, sr, pan=28), 0.068)
+        lead1_stem = _rms_normalize(render_instrument_stem(lead1_evs, lead1_inst, spec.bpm, total_samples, sr, pan=28), 0.064)
         if "electric_guitar" in lead1_inst or "distorted_guitar" in lead1_inst:
             lead1_stem = _guitar_amp_and_haas(lead1_stem, sr)
-        lead2_stem = _rms_normalize(render_instrument_stem(by_track["lead2"], lead2_inst, spec.bpm, total_samples, sr, pan=100), 0.058)
-        chords_stem = _rms_normalize(render_instrument_stem(by_track["chords"], chords_inst, spec.bpm, total_samples, sr, pan=64), 0.062)
-        bass_stem = _rms_normalize(render_instrument_stem(by_track["bass"], bass_inst, spec.bpm, total_samples, sr, pan=64), 0.095)
-        chorus_chords = [ev for ev in by_track["chords"] if ev.section == "Chorus"]
+        lead2_stem = _rms_normalize(render_instrument_stem(lead2_evs, lead2_inst, spec.bpm, total_samples, sr, pan=100), 0.055)
+        if is_rock_or_anime:
+            rhythm_gtr_evs = _clamp_events_register(by_track["chords"], 43, 60)
+            rhythm_gtr = _rms_normalize(render_instrument_stem(rhythm_gtr_evs, "electric_guitar", spec.bpm, total_samples, sr, pan=36), 0.055)
+            rhythm_gtr = _guitar_amp_and_haas(rhythm_gtr, sr)
+            piano_ch = _rms_normalize(render_instrument_stem(chord_evs, chords_inst, spec.bpm, total_samples, sr, pan=92), 0.048)
+            chords_stem = rhythm_gtr + piano_ch
+        else:
+            chords_stem = _rms_normalize(render_instrument_stem(chord_evs, chords_inst, spec.bpm, total_samples, sr, pan=64), 0.062)
+        bass_stem = _rms_normalize(render_instrument_stem(bass_evs, bass_inst, spec.bpm, total_samples, sr, pan=64), 0.095)
+        bass_stem = _fft_filter(bass_stem, sr, hp_hz=35.0, lp_hz=2200.0, lp_order=3, bells=((85.0, 1.3, 2.5),))
+        chorus_chords = [ev for ev in chord_evs if ev.section == "Chorus"]
         if chorus_chords:
-            choir_pad = _rms_normalize(render_instrument_stem(chorus_chords, "choir_pad", spec.bpm, total_samples, sr, pan=64), 0.045)
+            choir_pad = _rms_normalize(render_instrument_stem(chorus_chords, "choir_pad", spec.bpm, total_samples, sr, pan=64), 0.040)
 
     if need_drums:
         drums_stem = _rms_normalize(render_instrument_stem(by_track["drums"], "rock_drums", spec.bpm, total_samples, sr, is_drums=True, pan=64), 0.105)
+        drums_stem = _fft_filter(drums_stem, sr, hp_hz=35.0, bells=((68.0, 1.4, 3.0), (380.0, 1.5, -2.5), (6800.0, 1.2, 2.0)))
 
     vocal_stem = torch.zeros(2, total_samples, dtype=torch.float32)
     if need_vocals and spec.language != "instrumental" and by_track["vocal"]:

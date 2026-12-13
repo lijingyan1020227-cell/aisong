@@ -1,6 +1,10 @@
 $ErrorActionPreference = "Stop"
 New-Item -ItemType Directory -Force logs | Out-Null
 
+Get-Process cloudflared -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Seconds 1
+
 $env:OMNISONIC_CONFIG = "configs/rtx5060_180m.yaml"
 $env:OMNISONIC_CKPT_DIR = "checkpoints/production"
 
@@ -10,14 +14,29 @@ $apiProc = Start-Process -FilePath "$PWD\.venv\Scripts\python.exe" `
     -RedirectStandardError "$PWD\logs\uvicorn_err.log" `
     -PassThru
 
-Start-Sleep -Seconds 3
+$apiReady = $false
+for ($i = 0; $i -lt 20; $i++) {
+    Start-Sleep -Seconds 1
+    try {
+        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:8080/health" -UseBasicParsing -TimeoutSec 2
+        if ($resp.StatusCode -eq 200) {
+            $apiReady = $true
+            break
+        }
+    } catch { }
+}
+if (-not $apiReady) {
+    Write-Error "Uvicorn failed to become healthy on 127.0.0.1:8080 within 20s. Check logs\uvicorn_err.log"
+    exit 1
+}
+
 Remove-Item "$PWD\logs\cloudflared.log" -ErrorAction SilentlyContinue
 $cfProc = Start-Process -FilePath "$PWD\bin\cloudflared.exe" `
-    -ArgumentList "tunnel", "--url", "http://127.0.0.1:8080", "--logfile", "$PWD\logs\cloudflared.log", "--no-autoupdate" `
+    -ArgumentList "tunnel", "--url", "http://127.0.0.1:8080", "--protocol", "http2", "--edge-ip-version", "4", "--logfile", "$PWD\logs\cloudflared.log", "--no-autoupdate" `
     -PassThru
 
 $publicUrl = ""
-for ($i = 0; $i -lt 30; $i++) {
+for ($i = 0; $i -lt 45; $i++) {
     Start-Sleep -Seconds 1
     if (Test-Path "$PWD\logs\cloudflared.log") {
         $txt = Get-Content "$PWD\logs\cloudflared.log" -Raw -ErrorAction SilentlyContinue

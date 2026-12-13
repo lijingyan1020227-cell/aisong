@@ -93,9 +93,9 @@ class OmniSingTimbreNet(nn.Module):
         d1 = F.interpolate(d2, size=e1.shape[-2:], mode="bilinear", align_corners=False)
         d1 = self.dec1(F.gelu(self.up1(torch.cat([d1, e1], dim=1))))
 
-        return 0.70 * torch.tanh(self.out_head(d1))
+        return 0.35 * torch.tanh(self.out_head(d1))
 
-    def forward(self, wav_mono: torch.Tensor, wet_blend: float = 0.85) -> torch.Tensor:
+    def forward(self, wav_mono: torch.Tensor, wet_blend: float = 0.25) -> torch.Tensor:
         """Enhances [B, L] mono vocal waveforms while preserving phase and RMS."""
         orig_len = wav_mono.shape[-1]
         win = self.window.to(device=wav_mono.device, dtype=torch.float32)
@@ -132,7 +132,7 @@ class OmniSingTimbreNet(nn.Module):
         return out * scale
 
     @torch.no_grad()
-    def enhance_waveform(self, wav_mono: torch.Tensor, chunk_len: int = 176400, overlap: int = 2205) -> torch.Tensor:
+    def enhance_waveform(self, wav_mono: torch.Tensor, chunk_len: int = 176400, overlap: int = 2205, wet_blend: float = 0.25) -> torch.Tensor:
         """Chunked overlap-add inference (<900 MB VRAM for arbitrary 12s..180s waveforms)."""
         squeeze_out = wav_mono.ndim == 1
         x = (wav_mono.unsqueeze(0) if squeeze_out else wav_mono).float().cpu()
@@ -149,7 +149,7 @@ class OmniSingTimbreNet(nn.Module):
             if total_len <= chunk_len:
                 if row.abs().max() >= 1e-4:
                     with torch.amp.autocast(device_type=dev.type, dtype=dtype, enabled=use_amp):
-                        out[b_i : b_i + 1] = self.forward(row.to(dev)).float().cpu()
+                        out[b_i : b_i + 1] = self.forward(row.to(dev), wet_blend=wet_blend).float().cpu()
                 continue
 
             acc = torch.zeros(total_len, dtype=torch.float32)
@@ -167,7 +167,7 @@ class OmniSingTimbreNet(nn.Module):
 
                 if seg.abs().max() >= 1e-4 and span >= self.n_fft:
                     with torch.amp.autocast(device_type=dev.type, dtype=dtype, enabled=use_amp):
-                        enh_seg = self.forward(seg.to(dev))[0].float().cpu()
+                        enh_seg = self.forward(seg.to(dev), wet_blend=wet_blend)[0].float().cpu()
                 else:
                     enh_seg = seg[0]
 

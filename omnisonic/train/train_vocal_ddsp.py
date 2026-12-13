@@ -43,7 +43,9 @@ def _extract_real_vocal_training_items(n_frames: int = 128, hop: int = 441, sr: 
     seg_len = n_frames * hop  # 56,448 samples (~1.28s)
     items: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = []
     seen: set[str] = set()
-    for d in (Path("data_cache/raw/normalized/real_vocals"), Path("data_cache/raw/normalized/vocals")):
+    clean_dir = Path("data_cache/raw/normalized/opencpop_clean")
+    dirs = (clean_dir,) if (clean_dir.exists() and any(clean_dir.glob("*.wav"))) else (Path("data_cache/raw/normalized/vocals"),)
+    for d in dirs:
         if not d.exists():
             continue
         for wav_p in sorted(d.glob("*.wav")):

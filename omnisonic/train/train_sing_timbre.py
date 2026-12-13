@@ -31,7 +31,8 @@ def _mono_mr_stft_loss(pred: torch.Tensor, target: torch.Tensor, fft_sizes: tupl
 
 
 def _load_real_vocal_crops(seg_len: int = 44100, sr: int = 44100) -> list[torch.Tensor]:
-    dirs = [Path("data_cache/raw/normalized/real_vocals"), Path("data_cache/raw/normalized/vocals")]
+    clean_dir = Path("data_cache/raw/normalized/opencpop_clean")
+    dirs = [clean_dir] if (clean_dir.exists() and any(clean_dir.glob("*.wav"))) else [Path("data_cache/raw/normalized/vocals")]
     crops: list[torch.Tensor] = []
     seen_names: set[str] = set()
     for d in dirs:
@@ -140,7 +141,7 @@ def main() -> None:
 
         opt_g.zero_grad(set_to_none=True)
         with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_bf16):
-            enh = net(deg, wet_blend=0.85)
+            enh = net(deg, wet_blend=0.25)
             rec = _mono_mr_stft_loss(enh, batch)
             lsd = F.l1_loss(_log_mag_2d(enh), _log_mag_2d(batch))
             g_loss = rec + 1.5 * lsd
@@ -173,7 +174,7 @@ def main() -> None:
         if step == 1 or step % 50 == 0 or step == args.steps:
             net.eval()
             with torch.no_grad():
-                val_enh = net(val_deg, wet_blend=0.85)
+                val_enh = net(val_deg, wet_blend=0.25)
                 val_lsd = F.l1_loss(_log_mag_2d(val_enh), _log_mag_2d(val_crops)).item()
             net.train()
             print(
