@@ -90,7 +90,7 @@ jobs:
           options:
             machineType: 'E2_HIGHCPU_8'
           EOF
-          gcloud builds submit --project "${{ vars.GCP_PROJECT_ID }}" --config=/tmp/cloudbuild-train.yaml .
+          gcloud builds submit --quiet --project "${{ vars.GCP_PROJECT_ID }}" --config=/tmp/cloudbuild-train.yaml .
           echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
 
       - name: Submit Vertex AI Custom Training Job (Exact Machine/GPU Mapping)
@@ -143,6 +143,7 @@ jobs:
           fi
 
           gcloud ai custom-jobs create \
+            --quiet \
             --project "${{ vars.GCP_PROJECT_ID }}" \
             --region "${REGION}" \
             --display-name="${JOB_NAME}" \

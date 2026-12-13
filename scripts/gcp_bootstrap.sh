@@ -25,6 +25,7 @@ gcloud services enable \
   aiplatform.googleapis.com \
   artifactregistry.googleapis.com \
   cloudbuild.googleapis.com \
+  compute.googleapis.com \
   storage.googleapis.com \
   iamcredentials.googleapis.com
 
@@ -46,6 +47,8 @@ for ROLE in \
   roles/artifactregistry.writer \
   roles/cloudbuild.builds.editor \
   roles/storage.admin \
+  roles/logging.viewer \
+  roles/serviceusage.serviceUsageConsumer \
   roles/iam.serviceAccountUser; do
   gcloud projects add-iam-policy-binding "$PROJECT_ID" \
     --member="serviceAccount:${SA_EMAIL}" \
@@ -54,6 +57,15 @@ done
 
 echo "==> Configuring GitHub OIDC Workload Identity Federation..."
 PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
+DEFAULT_COMPUTE_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
+for ROLE in \
+  roles/storage.admin \
+  roles/artifactregistry.writer \
+  roles/logging.logWriter; do
+  gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+    --member="serviceAccount:${DEFAULT_COMPUTE_SA}" \
+    --role="$ROLE" --quiet >/dev/null || true
+done
 gcloud iam workload-identity-pools create "$POOL_NAME" \
   --location="global" \
   --display-name="GitHub Actions Pool" || true

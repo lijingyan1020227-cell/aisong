@@ -77,15 +77,17 @@ jobs:
           options:
             machineType: 'E2_HIGHCPU_8'
           EOF
-          gcloud builds submit --project "${{ vars.GCP_PROJECT_ID }}" --config=/tmp/cloudbuild-serve.yaml .
+          gcloud builds submit --quiet --project "${{ vars.GCP_PROJECT_ID }}" --config=/tmp/cloudbuild-serve.yaml .
           echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
 
       - name: Deploy to Cloud Run GPU (NVIDIA L4, Scale-to-Zero, Public HTTPS)
         run: |
           gcloud beta run deploy "${SERVICE_NAME}" \
+            --quiet \
             --project "${{ vars.GCP_PROJECT_ID }}" \
             --region "${REGION}" \
             --image "${{ steps.build.outputs.image }}" \
+            --service-account "${{ secrets.GCP_SERVICE_ACCOUNT }}" \
             --platform managed \
             --execution-environment gen2 \
             --gpu 1 \
@@ -166,7 +168,7 @@ jobs:
           options:
             machineType: 'E2_HIGHCPU_8'
           EOF
-          gcloud builds submit --project "${{ vars.GCP_PROJECT_ID }}" --config=/tmp/cloudbuild-train.yaml .
+          gcloud builds submit --quiet --project "${{ vars.GCP_PROJECT_ID }}" --config=/tmp/cloudbuild-train.yaml .
 
           JOB_NAME="omnisonic-all-auto-${GITHUB_RUN_NUMBER}"
           cat <<EOF > /tmp/vertex-job.yaml
@@ -191,6 +193,7 @@ jobs:
           EOF
 
           JOB_OUT="$(gcloud ai custom-jobs create \
+            --quiet \
             --project "${{ vars.GCP_PROJECT_ID }}" \
             --region "${REGION}" \
             --display-name="${JOB_NAME}" \
