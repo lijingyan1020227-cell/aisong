@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import shutil
 from pathlib import Path
 
 import numpy as np
+import pyworld as pw
 import soundfile as sf
 import torch
 import torchaudio
@@ -15,16 +17,38 @@ from datasets import Audio, load_dataset
 
 
 def _pick_reg(midi: float) -> int:
-    if midi < 63.0:
+    if midi < 60.0:
         return 0
-    if midi <= 68.0:
+    if midi < 63.0:
         return 1
-    return 2
+    if midi < 66.0:
+        return 2
+    if midi < 69.0:
+        return 3
+    return 4
+
+
+def _match_hf_brightness(seg_norm: torch.Tensor, sr: int = 44100, target_ratio: float = 0.22) -> torch.Tensor:
+    """Nudges HF (>2.8kHz) shelf by <= +-1.8dB so all singer clips share cohesive studio timbre."""
+    n = seg_norm.numel()
+    if n < 256:
+        return seg_norm
+    spec = torch.fft.rfft(seg_norm)
+    freqs = torch.fft.rfftfreq(n, d=1.0 / float(sr))
+    lf_e = spec[(freqs >= 120.0) & (freqs < 2800.0)].abs().pow(2).sum().item()
+    hf_e = spec[freqs >= 2800.0].abs().pow(2).sum().item()
+    if lf_e < 1e-8 or hf_e < 1e-10:
+        return seg_norm
+    ratio = math.sqrt(hf_e / lf_e)
+    gain_hf = max(0.81, min(1.23, math.sqrt(target_ratio / max(0.02, ratio))))
+    shelf = 1.0 + (gain_hf - 1.0) * torch.sigmoid((freqs - 2800.0) / 350.0)
+    out = torch.fft.irfft(spec * shelf, n=n)
+    return out.clamp(-0.92, 0.92)
 
 
 def build_opencpop_bank(
-    max_singer1_clips: int = 550,
-    max_clean_wavs: int = 120,
+    max_singer1_clips: int = 3350,
+    max_clean_wavs: int = 240,
     bank_out: Path = Path("data_cache/opencpop_bank/acesinger1_bank.pt"),
 ) -> dict[str, int]:
     sr = 44100
@@ -51,13 +75,16 @@ def build_opencpop_bank(
     saved_clean = 0
     scanned = 0
     singer1_seen = 0
+    non_singer1_streak = 0
 
     for item in ds:
         scanned += 1
         if item.get("singer") != 1:
-            if scanned >= 1200 and singer1_seen >= max_singer1_clips:
+            non_singer1_streak += 1
+            if singer1_seen >= 2500 and non_singer1_streak >= 300:
                 break
             continue
+        non_singer1_streak = 0
         singer1_seen += 1
         if singer1_seen > max_singer1_clips:
             break
@@ -77,10 +104,14 @@ def build_opencpop_bank(
 
         if arr.ndim == 2:
             arr = arr.mean(axis=-1)
+        if len(arr) < 256:
+            continue
         wav = torch.from_numpy(arr.astype(np.float32))
         if int(w_sr) != sr:
             wav = torchaudio.functional.resample(wav.unsqueeze(0), int(w_sr), sr)[0]
 
+        if wav.numel() < 256:
+            continue
         peak = float(wav.abs().max().item())
         if peak < 1e-3:
             continue
@@ -137,10 +168,12 @@ def build_opencpop_bank(
                         breaths.append((b_seg / max(b_rms, 1e-4) * 0.08).clamp(-0.95, 0.95))
                 continue
 
-            if lbl in ("SP", "") or not (54.0 <= midi <= 79.0) or not (0.16 <= dur <= 1.25):
+            if lbl in ("SP", "") or not (52.0 <= midi <= 79.0) or not (0.16 <= dur <= 1.35):
                 continue
 
-            seg = wav[s0:s1]
+            trim_tail = min(int(0.032 * sr), int((s1 - s0) * 0.08))
+            s1_clean = max(s0 + int(0.14 * sr), s1 - trim_tail)
+            seg = wav[s0:s1_clean]
             rms = float(seg.pow(2).mean().sqrt().item())
             if rms < 0.025:
                 continue
@@ -158,43 +191,76 @@ def build_opencpop_bank(
                         cons_samples = max(0, min(len(seg) // 2, int(round((pt1 - t0) * sr))))
                         break
 
-            # Single-clip RMS normalization preserving internal consonant/vowel dynamics
-            seg_norm = (seg / rms * 0.14).clamp(-0.95, 0.95)
+            # Measure cent-accurate F0 stability on voiced vowel region using WORLD DIO+StoneMask
+            vowel_raw = seg[cons_samples:]
+            if len(vowel_raw) < int(0.11 * sr):
+                continue
+            v_rms = float(vowel_raw.pow(2).mean().sqrt().item())
+            if v_rms < 0.02:
+                continue
+
+            v_np = np.ascontiguousarray(vowel_raw.numpy(), dtype=np.float64)
+            f0_raw, t_ax = pw.dio(v_np, sr, frame_period=5.0, f0_floor=110.0, f0_ceil=780.0)
+            f0_ref = pw.stonemask(v_np, f0_raw, t_ax, sr)
+            f0_v = f0_ref[f0_ref > 105.0]
+            if len(f0_v) < 10 or (len(f0_v) / float(max(1, len(f0_ref)))) < 0.60:
+                continue
+            if len(f0_v) >= 8:
+                cut = max(1, int(round(len(f0_v) * 0.15)))
+                core_f0 = f0_v[cut : len(f0_v) - cut] if len(f0_v) - 2 * cut >= 4 else f0_v
+            else:
+                core_f0 = f0_v
+            med_f0 = float(np.median(core_f0))
+            true_midi = float(69.0 + 12.0 * math.log2(max(80.0, med_f0) / 440.0))
+            q75, q25 = np.percentile(core_f0, [75.0, 25.0])
+            f0_iqr = float(12.0 * math.log2(max(float(q75), 1.0) / max(float(q25), 1.0)))
+            if f0_iqr > 0.60 or abs(true_midi - midi) > 1.8:
+                continue
+
+            # Vowel-nucleus RMS normalization + cohesive HF studio brightness matching
+            seg_norm = (seg / v_rms * 0.15).clamp(-0.92, 0.92)
+            seg_norm = _match_hf_brightness(seg_norm, sr=sr)
             pcm_i16 = (seg_norm * 32767.0).to(torch.int16)
 
-            reg = _pick_reg(midi)
+            reg = _pick_reg(true_midi)
+            new_entry = {
+                "pcm": pcm_i16,
+                "midi": midi,
+                "true_midi": round(true_midi, 3),
+                "f0_iqr": round(f0_iqr, 3),
+                "cons_samples": cons_samples,
+                "rime": rime_part,
+            }
             syl_pool = syllables.setdefault(lbl, [])
-            existing_regs = {_pick_reg(e["midi"]) for e in syl_pool}
-            if len(syl_pool) < 4 and (reg not in existing_regs or len(syl_pool) < 3):
-                syl_pool.append(
-                    {
-                        "pcm": pcm_i16,
-                        "midi": midi,
-                        "cons_samples": cons_samples,
-                        "rime": rime_part,
-                    }
-                )
+            same_reg_idx = next((idx for idx, e in enumerate(syl_pool) if _pick_reg(e.get("true_midi", e["midi"])) == reg), None)
+            if same_reg_idx is not None:
+                if f0_iqr < float(syl_pool[same_reg_idx].get("f0_iqr", 9.9)):
+                    syl_pool[same_reg_idx] = new_entry
+            elif len(syl_pool) < 8:
+                syl_pool.append(new_entry)
 
             # Collect sustained vowel/rime body
             vowel_seg = seg_norm[cons_samples:]
             if len(vowel_seg) >= int(0.14 * sr):
-                v_rms = float(vowel_seg.pow(2).mean().sqrt().item())
-                if v_rms >= 0.02:
-                    r_pool = rimes.setdefault(rime_part, [])
-                    r_regs = {_pick_reg(e["midi"]) for e in r_pool}
-                    if len(r_pool) < 4 and (reg not in r_regs or len(r_pool) < 3):
-                        r_pool.append(
-                            {
-                                "pcm": (vowel_seg * 32767.0).to(torch.int16),
-                                "midi": midi,
-                            }
-                        )
+                r_pool = rimes.setdefault(rime_part, [])
+                r_entry = {
+                    "pcm": (vowel_seg * 32767.0).to(torch.int16),
+                    "midi": midi,
+                    "true_midi": round(true_midi, 3),
+                    "f0_iqr": round(f0_iqr, 3),
+                }
+                r_same_idx = next((idx for idx, e in enumerate(r_pool) if _pick_reg(e.get("true_midi", e["midi"])) == reg), None)
+                if r_same_idx is not None:
+                    if f0_iqr < float(r_pool[r_same_idx].get("f0_iqr", 9.9)):
+                        r_pool[r_same_idx] = r_entry
+                elif len(r_pool) < 8:
+                    r_pool.append(r_entry)
 
             # Collect clean consonant onset burst + brief coarticulation tail
             if init_part and cons_samples >= int(0.012 * sr):
-                c_end = min(len(seg_norm), cons_samples + int(0.016 * sr))
+                c_end = min(len(seg_norm), cons_samples + int(0.018 * sr))
                 i_pool = initials.setdefault(init_part, [])
-                if len(i_pool) < 2:
+                if len(i_pool) < 4:
                     i_pool.append((seg_norm[:c_end] * 32767.0).to(torch.int16))
 
         if singer1_seen % 50 == 0:
@@ -230,5 +296,6 @@ def build_opencpop_bank(
 
 if __name__ == "__main__":
     st = build_opencpop_bank()
-    assert st["unique_rimes"] >= 30, f"Insufficient rimes: {st}"
-    assert st["unique_syllables"] >= 240, f"Insufficient syllables: {st}"
+    assert st["unique_rimes"] >= 34, f"Insufficient rimes: {st}"
+    assert st["unique_syllables"] >= 370, f"Insufficient syllables: {st}"
+    assert st["unique_initials"] >= 22, f"Insufficient initials: {st}"

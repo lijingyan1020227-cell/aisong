@@ -74,22 +74,36 @@ def _load_real_vocal_crops(seg_len: int = 44100, sr: int = 44100) -> list[torch.
 
 
 def _degrade_to_vocoder_like(wav: torch.Tensor, n_fft: int = 2048, hop: int = 441) -> torch.Tensor:
-    """Simulates over-smoothed vocoder spectral envelope by smoothing fine harmonic shimmer along freq axis."""
+    """Simulates pitch-shift roundtrip resampling + WSOLA window smoothing so OmniSingTimbreNet learns to restore crisp harmonics."""
+    bsz, orig_len = wav.shape
+    # Realistic pitch-shift roundtrip resampling ripple (up + down slightly)
+    deg_wave = torchaudio.functional.resample(
+        torchaudio.functional.resample(wav, 4000, 3550),
+        3550,
+        4000,
+    )
+    if deg_wave.shape[-1] >= orig_len:
+        deg_wave = deg_wave[:, :orig_len]
+    else:
+        deg_wave = F.pad(deg_wave, (0, orig_len - deg_wave.shape[-1]))
+
     win = torch.hann_window(n_fft, device=wav.device)
-    spec = torch.stft(wav, n_fft=n_fft, hop_length=hop, win_length=n_fft, window=win, return_complex=True)
+    spec = torch.stft(deg_wave, n_fft=n_fft, hop_length=hop, win_length=n_fft, window=win, return_complex=True)
     mag = spec.abs()
     phase = torch.angle(spec)
     log_m = torch.log(mag.clamp(min=1e-5))  # [B, F, T]
 
-    # Smooth across frequency bins (wipes fine harmonic ripple & natural sub-formants) + gentle HF dulling
+    # Gentle WSOLA time-overlap smearing + subtle freq smoothing
+    k_t = 3
+    log_m = F.avg_pool2d(log_m.unsqueeze(1), kernel_size=(1, k_t), stride=1, padding=(0, k_t // 2)).squeeze(1)
     b, f_bins, t_len = log_m.shape
-    k = 17
+    k = 11
     sm = F.avg_pool1d(log_m.transpose(1, 2).reshape(b * t_len, 1, f_bins), kernel_size=k, stride=1, padding=k // 2)
     sm = sm.view(b, t_len, f_bins).transpose(1, 2)
     freqs = torch.linspace(0.0, 1.0, f_bins, device=wav.device).view(1, f_bins, 1)
-    tilt = -0.35 * (freqs ** 1.5)
-    deg_mag = torch.exp((0.20 * log_m + 0.80 * sm + tilt).clamp(min=-12.0, max=6.0))
-    return torch.istft(torch.polar(deg_mag, phase), n_fft=n_fft, hop_length=hop, win_length=n_fft, window=win, length=wav.shape[-1])
+    tilt = -0.22 * (freqs ** 1.5)
+    deg_mag = torch.exp((0.55 * log_m + 0.45 * sm + tilt).clamp(min=-12.0, max=6.0))
+    return torch.istft(torch.polar(deg_mag, phase), n_fft=n_fft, hop_length=hop, win_length=n_fft, window=win, length=orig_len)
 
 
 def _log_mag_2d(wav: torch.Tensor, n_fft: int = 1024, hop: int = 256) -> torch.Tensor:
@@ -141,7 +155,7 @@ def main() -> None:
 
         opt_g.zero_grad(set_to_none=True)
         with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_bf16):
-            enh = net(deg, wet_blend=0.25)
+            enh = net(deg, wet_blend=0.14)
             rec = _mono_mr_stft_loss(enh, batch)
             lsd = F.l1_loss(_log_mag_2d(enh), _log_mag_2d(batch))
             g_loss = rec + 1.5 * lsd
@@ -174,7 +188,7 @@ def main() -> None:
         if step == 1 or step % 50 == 0 or step == args.steps:
             net.eval()
             with torch.no_grad():
-                val_enh = net(val_deg, wet_blend=0.25)
+                val_enh = net(val_deg, wet_blend=0.14)
                 val_lsd = F.l1_loss(_log_mag_2d(val_enh), _log_mag_2d(val_crops)).item()
             net.train()
             print(

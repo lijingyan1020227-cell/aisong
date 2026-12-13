@@ -895,6 +895,7 @@ def render_expressive_vocals(
     hop_length: int = 441,
     root_pc: int = 0,
     scale: str = "minor",
+    section_bars: list[tuple[str, int, int]] | None = None,
 ) -> torch.Tensor:
     """Renders real studio human vocals via Opencpop WSOLA engine when available, else OmniVocalDDSP fallback."""
     if not vocal_events or spec.language == "instrumental":
@@ -903,13 +904,13 @@ def render_expressive_vocals(
     from omnisonic.studio.opencpop_singer import render_opencpop_human_vocals
 
     opencpop_vox = render_opencpop_human_vocals(
-        vocal_events, spec, total_samples, sr=sr, root_pc=root_pc, scale=scale
+        vocal_events, spec, total_samples, sr=sr, root_pc=root_pc, scale=scale, section_bars=section_bars
     )
     if opencpop_vox is not None and opencpop_vox.abs().max().item() > 1e-4:
         timbre_net = _get_sing_timbre_net()
         if timbre_net is not None:
-            l_enh = timbre_net.enhance_waveform(opencpop_vox[0], wet_blend=0.25)
-            r_enh = timbre_net.enhance_waveform(opencpop_vox[1], wet_blend=0.25)
+            l_enh = timbre_net.enhance_waveform(opencpop_vox[0], wet_blend=0.14)
+            r_enh = timbre_net.enhance_waveform(opencpop_vox[1], wet_blend=0.14)
             return torch.stack([l_enh, r_enh], dim=0)
         return opencpop_vox
 

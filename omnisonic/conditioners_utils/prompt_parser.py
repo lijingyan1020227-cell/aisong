@@ -71,14 +71,16 @@ def _infer_bpm(prompt_lower: str) -> float:
     if any(k in prompt_lower for k in ("dnb", "drum and bass", "碎拍")):
         return 172.0
     if any(k in prompt_lower for k in ("搖滾", "rock", "燃", "metal", "金屬", "anime", "動漫")):
-        return 142.0
+        return 124.0
     if any(k in prompt_lower for k in ("edm", "電音", "techno", "house", "舞曲", "drop")):
-        return 128.0
+        return 124.0
+    if any(k in prompt_lower for k in ("古風", "中國風", "武俠", "國風", "古箏", "二胡")):
+        return 96.0
     if any(k in prompt_lower for k in ("hip hop", "hiphop", "trap", "饒舌", "說唱")):
-        return 94.0
+        return 92.0
     if any(k in prompt_lower for k in ("抒情", "ballad", "慢歌", "民謠", "ambient", "環境")):
         return 76.0
-    return 118.0
+    return 110.0
 
 
 def _infer_language_and_vocal(
@@ -243,25 +245,44 @@ def parse_one_line_prompt(
 
     if prose_matches:
         has_intro_cue = any(k in p_low for k in ("前奏", "開頭", "intro", "opening"))
-        has_mid_cue = any(k in p_low for k in ("中段", "間奏", "副歌", "爆發", "drop", "chorus"))
+        has_mid_cue = any(k in p_low for k in ("中段", "間奏", "drop"))
         has_outro_cue = any(k in p_low for k in ("結尾", "尾奏", "outro", "ending"))
+        intro_cap = min(4.2, max(2.8, dur * 0.14))
+        ambient_sfx = {"heavy_storm", "rain", "thunder", "wind", "ocean_waves", "wind_chime", "vinyl_crackle"}
+        impact_sfx = {"sword_unsheathe", "blade_whoosh", "metal_clash"}
         for idx, sfx_name in enumerate(prose_matches):
-            if has_outro_cue and idx == len(prose_matches) - 1 and len(prose_matches) > 1:
+            if has_outro_cue and idx == len(prose_matches) - 1 and len(prose_matches) > 1 and not has_intro_cue:
                 t0, t1 = max(0.0, dur * 0.84), dur
+                gain_sfx = 0.45
+            elif has_intro_cue and (sfx_name in ambient_sfx or sfx_name in impact_sfx):
+                if sfx_name in impact_sfx:
+                    t0 = min(intro_cap - 1.2, 2.2 + 0.4 * (idx % 2))
+                    t1 = min(dur, intro_cap + 0.35)
+                    gain_sfx = 0.45
+                elif sfx_name == "thunder":
+                    t0, t1 = 0.6, min(dur, intro_cap + 0.2)
+                    gain_sfx = 0.45
+                else:
+                    t0, t1 = 0.0, min(dur, intro_cap + 0.3)
+                    gain_sfx = 0.28
             elif has_mid_cue and idx > 0:
-                t0, t1 = dur * 0.32, min(dur, dur * 0.32 + 3.0)
-            elif has_intro_cue or idx == 0:
-                t0, t1 = min(1.0 * idx, dur * 0.1), min(dur, max(4.0, dur * 0.18))
+                t0, t1 = dur * 0.45, min(dur, dur * 0.45 + 2.5)
+                gain_sfx = 0.42
+            elif idx == 0:
+                t0, t1 = 0.0, min(dur, intro_cap)
+                gain_sfx = 0.32 if sfx_name in ambient_sfx else 0.48
             else:
-                t0 = min(dur * (0.2 + 0.25 * idx), dur - 2.5)
-                t1 = min(dur, t0 + 3.5)
+                t0 = min(intro_cap * 0.6, 1.0 + 0.7 * idx)
+                t1 = min(dur, intro_cap + 0.4)
+                gain_sfx = 0.30 if sfx_name in ambient_sfx else 0.45
             pan = -0.25 if idx % 2 == 0 else 0.25
             sfx_events.append(
                 TimelineSFXEvent(
                     sfx_name=sfx_name,
                     sfx_id=SFX_TO_ID[sfx_name],
-                    start_sec=round(t0, 2),
-                    end_sec=round(t1, 2),
+                    start_sec=round(max(0.0, t0), 2),
+                    end_sec=round(max(t0 + 0.8, t1), 2),
+                    gain=gain_sfx,
                     pan=pan,
                 )
             )

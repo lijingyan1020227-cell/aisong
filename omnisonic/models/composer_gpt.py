@@ -15,6 +15,7 @@ from omnisonic.data.symbolic_corpus import (
     BOS_ID,
     CHORD_NAMES,
     CHORD_OFFSET,
+    CHORD_TRIADS,
     DUR_OFFSET,
     EOS_ID,
     GENRES,
@@ -394,22 +395,22 @@ def tokens_to_arrangement(
 
     # Filter vocal section pools strictly to bars WITH active singing (>= 3 vocal notes) so Verse/Chorus never drop silent!
     scale_iv = SCALES.get(scale, SCALES["minor"])
-    scale_notes_vox = [m for m in range(57, 77) if ((m - root_pc) % 12) in scale_iv] or list(range(60, 73))
+    scale_notes_vox = [m for m in range(59, 73) if ((m - root_pc) % 12) in scale_iv] or list(range(59, 73))
 
     def _ensure_vocal_bar(b: tuple[str, str, list[NoteEvent]], sec_tag: str, variant: int) -> tuple[str, str, list[NoteEvent]]:
         _, ch, evs = b
         v_evs = [e for e in evs if e.track == "vocal"]
         if len(v_evs) >= 3:
             return b
-        # Synthesize expressive 5-note melodic phrase using scale notes so singing never drops out
+        # Synthesize expressive >=0.75-beat vocal phrase notes in natural studio register
         pats = [
-            [(0.0, 0.5), (0.5, 0.5), (1.0, 0.75), (1.75, 0.5), (2.25, 1.0)],
-            [(0.0, 0.75), (0.75, 0.5), (1.25, 0.5), (1.75, 0.75), (2.5, 1.0)],
+            [(0.0, 1.0), (1.0, 1.0), (2.0, 1.0), (3.0, 1.0)],
+            [(0.0, 1.0), (1.0, 0.75), (1.75, 1.0), (2.75, 1.0)],
         ]
         pat = pats[variant % len(pats)]
-        base_i = min(len(scale_notes_vox) - 5, 3 if sec_tag == "Chorus" else 1)
+        base_i = min(max(0, len(scale_notes_vox) - 4), 2 if sec_tag == "Chorus" else 0)
         synth_v = [
-            NoteEvent("vocal", st, dur, scale_notes_vox[max(0, min(len(scale_notes_vox) - 1, base_i + (k % 4)))], 108 if sec_tag == "Chorus" else 92, sec_tag)
+            NoteEvent("vocal", st, dur, scale_notes_vox[max(0, min(len(scale_notes_vox) - 1, base_i + (k % 3)))], 106 if sec_tag == "Chorus" else 90, sec_tag)
             for k, (st, dur) in enumerate(pat)
         ]
         keep = [e for e in evs if e.track != "vocal"] + synth_v
@@ -464,6 +465,9 @@ def tokens_to_arrangement(
     sec_start = 0
 
     seen_sec_bars: dict[str, int] = {}
+    prev_chord_center = 60.0
+    last_vox_pitch: int | None = None
+    last_vox_repeats = 0
 
     def _shift_in_scale(p_val: int, deg_shift: int, lo_b: int, hi_b: int) -> int:
         scale_pitches = [m for m in range(lo_b, hi_b + 1) if ((m - root_pc) % 12) in scale_iv]
@@ -472,6 +476,12 @@ def tokens_to_arrangement(
         nearest_i = min(range(len(scale_pitches)), key=lambda i: abs(scale_pitches[i] - p_val))
         tgt_i = max(0, min(len(scale_pitches) - 1, nearest_i + deg_shift))
         return scale_pitches[tgt_i]
+
+    def _snap_to_pcs(p_val: int, pcs: list[int], lo_b: int, hi_b: int) -> int:
+        cands = [m for m in range(lo_b, hi_b + 1) if (m % 12) in pcs]
+        if not cands:
+            return _shift_in_scale(p_val, 0, lo_b, hi_b)
+        return min(cands, key=lambda m: abs(m - p_val))
 
     for b_idx, (sec_name, chord_name, evs) in enumerate(arranged_bars):
         rep_count = seen_sec_bars.get(sec_name, 0)
@@ -483,11 +493,81 @@ def tokens_to_arrangement(
             prev_sec = sec_name
             sec_start = b_idx
         phrase_step = rep_count % 4
-        for ev in evs:
+
+        # Bar-locked chord degree pitch classes & bass root (fixes static 1-chord droning!)
+        triad = CHORD_TRIADS.get(chord_name, (0, 3, 7))
+        chord_pcs = [(root_pc + iv) % 12 for iv in triad]
+        bass_root = 36 + chord_pcs[0]
+        while bass_root < 33:
+            bass_root += 12
+        while bass_root > 45:
+            bass_root -= 12
+        bass_5th = bass_root + 7 if (bass_root + 7) <= 50 else bass_root - 5
+
+        # Voice-led 3-note chord voicing closest to previous bar's center
+        best_voicing: list[int] = []
+        best_cost = 1e9
+        for r_oct in (48, 60):
+            root_c = r_oct + chord_pcs[0]
+            for inv in (0, 1, 2):
+                cand_v = []
+                for idx_pc, pc in enumerate(chord_pcs):
+                    p_v = 48 + pc
+                    while p_v < 52:
+                        p_v += 12
+                    if idx_pc < inv:
+                        p_v += 12
+                    while p_v > 68:
+                        p_v -= 12
+                    cand_v.append(p_v)
+                cand_v = sorted(set(cand_v))
+                if len(cand_v) < 3:
+                    cand_v = [max(52, min(68, root_c)), max(52, min(68, root_c + 4)), max(52, min(68, root_c + 7))]
+                avg_c = sum(cand_v) / float(len(cand_v))
+                cost = abs(avg_c - prev_chord_center)
+                if cost < best_cost:
+                    best_cost = cost
+                    best_voicing = cand_v
+        if best_voicing:
+            prev_chord_center = sum(best_voicing) / float(len(best_voicing))
+
+        # Rebuild bass & voice-led chords strictly on this bar's harmony
+        bass_pat = (
+            [(0.0, 0.5, bass_root), (0.5, 0.5, bass_root + 12), (1.0, 0.5, bass_root), (1.5, 0.5, bass_root),
+             (2.0, 0.5, bass_root), (2.5, 0.5, bass_root + 12), (3.0, 0.5, bass_root), (3.5, 0.5, bass_5th)]
+            if (sec_name == "Chorus" and genre in ("rock", "anime_rock", "edm"))
+            else [(0.0, 0.75, bass_root), (1.5, 0.5, bass_root), (2.0, 0.75, bass_root), (3.0, 0.75, bass_5th)]
+        )
+        for st_b, dur_b, b_p in bass_pat:
+            all_events.append(
+                NoteEvent("bass", b_idx * 4.0 + st_b, dur_b, b_p, 102 if sec_name == "Chorus" else 82, sec_name)
+            )
+
+        chord_beats = [0.0, 1.0, 2.0, 3.0] if (sec_name == "Chorus" and genre in ("rock", "anime_rock")) else [0.0, 2.0]
+        chord_dur = 1.0 if len(chord_beats) == 4 else 2.0
+        for st_c in chord_beats:
+            for p_c in best_voicing:
+                all_events.append(
+                    NoteEvent("chords", b_idx * 4.0 + st_c, chord_dur, p_c, 92 if sec_name == "Chorus" else 74, sec_name)
+                )
+
+        # Preserve drums, lead2, lead1 (call-and-response only in Verse/PreChorus), and re-harmonized vocal
+        for ev in sorted(evs, key=lambda e: e.start_beat):
+            if ev.track in ("bass", "chords"):
+                continue
             pitch = ev.midi_pitch
-            if ev.track in ("vocal", "lead1"):
-                lo_b, hi_b = ((57, 71) if sec_name == "Verse" else ((59, 73) if sec_name == "PreChorus" else (62, 76))) if ev.track == "vocal" else (55, 76)
-                # 4-bar melodic contour development (A - A' lift - B peak climb - C cadence resolution)
+            if ev.track == "lead2":
+                pitch = _snap_to_pcs(pitch, chord_pcs, 48, 64)
+            elif ev.track == "lead1":
+                if sec_name in ("Verse", "PreChorus") and not (rep_count % 2 == 1 and ev.start_beat >= 2.5):
+                    continue
+                is_strong = abs(ev.start_beat - round(ev.start_beat)) < 0.08
+                if is_strong:
+                    pitch = _snap_to_pcs(pitch, chord_pcs, 58, 75)
+                else:
+                    pitch = _shift_in_scale(pitch, 1 if phrase_step == 1 else (2 if phrase_step == 2 else 0), 58, 75)
+            elif ev.track == "vocal":
+                lo_b, hi_b = (59, 68) if sec_name == "Verse" else ((61, 70) if sec_name == "PreChorus" else (63, 72))
                 if phrase_step == 1 and ev.start_beat >= 1.5:
                     pitch = _shift_in_scale(pitch, 1, lo_b, hi_b)
                 elif phrase_step == 2:
@@ -496,6 +576,24 @@ def tokens_to_arrangement(
                     pitch = _shift_in_scale(pitch, -1 if ev.start_beat >= 2.0 else 0, lo_b, hi_b)
                 else:
                     pitch = _shift_in_scale(pitch, 0, lo_b, hi_b)
+                if ev.start_beat in (0.0, 2.0):
+                    chord_cand = _snap_to_pcs(pitch, chord_pcs, lo_b, hi_b)
+                    if abs(chord_cand - pitch) <= 2:
+                        pitch = chord_cand
+                if last_vox_pitch is not None:
+                    if abs(pitch - last_vox_pitch) > 5:
+                        near_v = [m for m in range(lo_b, hi_b + 1) if ((m - root_pc) % 12) in scale_iv and abs(m - last_vox_pitch) <= 5]
+                        if near_v:
+                            pitch = min(near_v, key=lambda m: abs(m - pitch))
+                    if pitch == last_vox_pitch:
+                        last_vox_repeats += 1
+                        if last_vox_repeats >= 2:
+                            pitch = _shift_in_scale(pitch, 1 if pitch <= hi_b - 2 else -1, lo_b, hi_b)
+                            last_vox_repeats = 0
+                    else:
+                        last_vox_repeats = 0
+                last_vox_pitch = pitch
+
             all_events.append(
                 NoteEvent(
                     track=ev.track,

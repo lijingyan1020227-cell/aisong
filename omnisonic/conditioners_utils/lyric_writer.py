@@ -12,61 +12,61 @@ _THEMES = {
         "titles": ["破曉蒼刃", "逆風弦斬", "雷鳴古箏破", "星夜紅蓮斬", "蒼穹電弦"],
         "zh": [
             (
-                "[Intro]\n{weather_cue} 弦音劃破寂靜\n\n"
-                "[Verse 1]\n烏雲壓低了整座城市的輪廓\n{inst_cue} 在雨夜裡同時震動脈搏\n指尖撥動古箏卻點燃電流的火\n這一次逆風奔跑不向宿命低頭\n\n"
-                "[PreChorus]\n屏住呼吸 聽見長風在耳邊呼嘯\n下一秒電光即將引爆所有心跳\n\n"
-                "[Chorus]\n燃え上がれ 破曉蒼刃斬斷長夜\n迎著狂風與暴雨 逆轉整個世界\n東西弦火交織成熾熱的光線\n讓吶喊迴盪在無盡星海之間\n\n"
-                "[Outro]\n電火漸息 古箏餘韻猶在天邊"
+                "[Intro]\n{weather_cue}\n\n"
+                "[Verse 1]\n烏雲壓低夜的輪廓\n{inst_cue}響徹雨夜星火\n指尖撥動無盡脈搏\n逆風奔跑不曾退縮\n\n"
+                "[PreChorus]\n聽見長風在耳邊呼嘯\n下一秒電光即將引爆\n\n"
+                "[Chorus]\n燃え上がれ 破曉蒼刃斬斷長夜\n迎風暴雨 逆轉這整個世界\n東西弦火 交織熾熱的光線\n讓吶喊迴盪 無盡星海之間\n\n"
+                "[Outro]\n電火漸息 餘韻猶在天邊"
             ),
             (
-                "[Intro]\n風雷激盪 弦起刀落\n\n"
-                "[Verse 1]\n碎裂星光倒映在濕滑街道盡頭\n我們緊握節奏不再為誰回頭\n吉他嘶吼穿透沉重雲層枷鎖\n古箏與大提琴齊鳴出最後的歌\n\n"
-                "[PreChorus]\n倒數三秒 全力衝破這道封鎖線\n\n"
-                "[Chorus]\n疾走する光 在雷鳴之中徹底燃燒\n不懼怕任何傷痕 照亮前方的軌道\n從零開始寫下屬於我們的喧囂\n直到黎明升起 歌聲絕不停止狂飆\n\n"
-                "[Outro]\n狂風停歇 星辰亮起在雲端"
+                "[Intro]\n{weather_cue}\n\n"
+                "[Verse 1]\n碎裂星光照亮街頭\n緊握節奏不再回頭\n吉他穿透雲層枷鎖\n{inst_cue}齊鳴最後的歌\n\n"
+                "[PreChorus]\n倒數三秒 衝破這道封鎖\n心中火焰 已經徹底燒透\n\n"
+                "[Chorus]\n疾走する光 在雷鳴中燃燒\n不懼怕傷痕 照亮前方軌道\n從零寫下 屬於我們的喧囂\n直到黎明 歌聲絕不停止狂飆\n\n"
+                "[Outro]\n狂風停歇 星辰亮在雲端"
             ),
         ],
         "ja": [
-            "[Intro]\n雷鳴が響く 弦が震える瞬間\n\n[Verse 1]\n嵐の夜を駆け抜けていく\n胸の鼓動が止まらない\n\n[PreChorus]\n光と影が交差する今\n\n[Chorus]\n燃え上がれ 暁の刃で闇を裂け\n運命さえも超えていけ\n\n[Outro]\n静寂の中で 夢は続く"
+            "[Intro]\n{weather_cue}\n\n[Verse 1]\n嵐の夜 駆け抜けていく\n胸の鼓動が 今鳴り響く\n雨に濡れた 刃を掲げて\n暗い空を 今切り裂いていく\n\n[PreChorus]\n光と影 交差する瞬間\n呼吸を止めて 空を見上げる\n\n[Chorus]\n燃え上がれ 暁の刃で\n暗い闇を ただ切り裂け\nこの世界の 運命さえも\n遥かな空 越えていけ\n\n[Outro]\n静寂の中 夢は続く"
         ],
         "en": [
-            "[Intro]\nThunder rolls, strings ignite\n\n[Verse 1]\nRunning fast beneath the electric rain\nEastern strings and guitars burning through the night\n\n[PreChorus]\nHear the rising storm before the sky breaks\n\n[Chorus]\nRise through the lightning, shatter the dark\nWe burn brighter than a thousand stars in flight\n\n[Outro]\nEchoes fade into the morning light"
+            "[Intro]\n{weather_cue}\n\n[Verse 1]\nRunning fast in the rain\nStrings ignite through the night\nHeartbeat racing in flames\nChasing down morning light\n\n[PreChorus]\nHear the rising thunder call\nWatch the silver lightning fall\n\n[Chorus]\nRise through fire, break the night\nBurn like stars in endless flight\nStrings collide across the sky\nHold the flame, we never die\n\n[Outro]\nEchoes fade into morning light"
         ],
     },
     "battle_rock": {
         "titles": ["破曉之刃", "雷鳴斬夜", "紅蓮覺醒", "蒼穹逆刃", "風暴破陣"],
         "zh": [
             (
-                "[Intro]\n{weather_cue} 能量蓄勢待發\n\n"
-                "[Verse 1]\n烏雲撕裂了寂靜的天際線\n雨水打濕掌心未曾冷卻的鐵\n鼓點撞擊胸口 像戰鼓在呼喚\n這一次不退縮 不向宿命低頭\n\n"
-                "[PreChorus]\n聽見長風在耳邊呼嘯而過\n一道寒光劃破沉睡的夜色\n\n"
-                "[Chorus]\n燃え上がれ 破曉之刃斬斷黑暗\n迎著狂風與暴雨 逆轉一切瞬間\n{inst_cue} 在雲端交會燃燒\n讓世界聽見我們不滅的心跳\n\n"
-                "[Outro]\n雨歇雲散 餘音仍在山巔迴盪"
+                "[Intro]\n{weather_cue}\n\n"
+                "[Verse 1]\n烏雲撕裂寂靜天邊\n雨水打濕滾燙指尖\n鼓點撞擊狂熱心間\n不向命運低頭半點\n\n"
+                "[PreChorus]\n聽見長風在耳邊呼嘯\n一道寒光劃破這黑夜\n\n"
+                "[Chorus]\n燃え上がれ 破曉之刃斬斷黑暗\n迎風暴雨 逆轉所有瞬間\n{inst_cue}飛舞在雲端之間\n讓世界聽見 不滅的心願\n\n"
+                "[Outro]\n雨歇雲散 餘音山巔迴盪"
             ),
             (
-                "[Intro]\n電火閃爍 暴雨傾盆\n\n"
-                "[Verse 1]\n暗夜街道倒映著碎裂星光\n拔出長劍把所有猶豫全斬斷\n吉他嘶吼著穿過重重迷霧\n重鼓踩響前行的最後訊號\n\n"
-                "[PreChorus]\n倒數三秒 全力衝破這道封鎖\n\n"
-                "[Chorus]\n疾走する光 在雷鳴之中徹底爆發\n不懼怕任何傷痕 照亮前方的路\n從零開始寫下屬於我們的傳說\n直到黎明升起 也不會停止歌唱\n\n"
-                "[Outro]\n風止星亮 餘韻猶存"
+                "[Intro]\n{weather_cue}\n\n"
+                "[Verse 1]\n暗夜街道閃爍星光\n拔出長劍斬斷迷惘\n吉他穿過重重風浪\n重鼓敲響前行方向\n\n"
+                "[PreChorus]\n倒數三秒 衝破這道封鎖\n心跳加速 準備迎接光亮\n\n"
+                "[Chorus]\n疾走する光 在雷鳴中爆發\n不懼怕傷痕 照亮前方路呀\n從零寫下 屬於我們的傳說\n直到黎明 也不會停止歌唱\n\n"
+                "[Outro]\n風止星亮 餘韻留在心上"
             ),
         ],
         "ja": [
-            "[Intro]\n雷鳴が響く 刃を抜く瞬間\n\n[Verse 1]\n嵐の夜を駆け抜けていく\n胸の鼓動が止まらない\n\n[PreChorus]\n光と影が交差する今\n\n[Chorus]\n燃え上がれ 暁の刃で闇を裂け\n運命さえも超えていけ\n\n[Outro]\n静寂の中で 夢は続く"
+            "[Intro]\n{weather_cue}\n\n[Verse 1]\n嵐の夜 駆け抜けていく\n胸の鼓動が 止まらないまま\n迷いさえも 風に預けて\n明日へと向かう 光を探す\n\n[PreChorus]\n光と影 交差する今\n錆びた鎖 断ち切る時\n\n[Chorus]\n燃え上がれ 暁の刃よ\n暗い闇を 引き裂いていけ\n運命さえ 今超えていく\nこの歌声が 届くまで\n\n[Outro]\n静寂の中 夢は続く"
         ],
         "en": [
-            "[Intro]\nThunder rolls, steel awakens\n\n[Verse 1]\nStanding tall beneath the falling rain\nElectric fire running through my veins\n\n[PreChorus]\nHear the blade sing before the storm breaks\n\n[Chorus]\nRise through the lightning, shatter the night\nWe burn brighter than a thousand stars in flight\n\n[Outro]\nEchoes fade into the morning light"
+            "[Intro]\n{weather_cue}\n\n[Verse 1]\nStanding tall beneath the rain\nFire burning in my veins\nGuitar crying through the dark\nLighting up a lonely spark\n\n[PreChorus]\nHear the blade before the storm\nFeel the rising thunder roar\n\n[Chorus]\nRise through lightning, break the night\nWe burn brighter in our flight\nEvery scar becomes a crown\nNothing left can hold us down\n\n[Outro]\nEchoes fade into the light"
         ],
     },
     "ancient_cn": {
         "titles": ["煙雨青石巷", "長安雪", "踏月聽箏", "江山如畫", "醉夢千年"],
         "zh": [
             (
-                "[Intro]\n{weather_cue} 竹林風鈴輕響\n\n"
-                "[Verse 1]\n青石巷口細雨落了整夜\n指尖撥動 {inst_cue} 勾起舊時月色\n山川長風拉長了思念的餘韻\n一盞燈火照亮誰的歸途\n\n"
-                "[PreChorus]\n煙波浩渺 歲月如梭輕輕流轉\n\n"
-                "[Chorus]\n踏月而行 聽一曲高山流水長\n任憑世事變幻 心仍守著那道光\n鼓聲起 萬里江山盡在指掌\n寫下千年不老的詩行\n\n"
-                "[Outro]\n雨停風止 古箏餘韻猶長"
+                "[Intro]\n{weather_cue}\n\n"
+                "[Verse 1]\n青石巷口細雨落整夜\n指尖輕撥勾起舊月色\n山川長風拉長思念線\n一盞燈火照亮歸途遠\n\n"
+                "[PreChorus]\n煙波浩渺 歲月輕流轉\n\n"
+                "[Chorus]\n踏月而行 聽高山流水長\n世事變幻 心守著那道光\n鼓聲再起 江山盡在指掌\n寫下千年 不老的詩行\n\n"
+                "[Outro]\n雨停風止 {inst_cue}餘韻猶長"
             ),
         ],
     },
@@ -74,11 +74,11 @@ _THEMES = {
         "titles": ["深海星潮", "汐語吟", "潮汐彼端", "銀月海灣"],
         "zh": [
             (
-                "[Intro]\n<vocalise:mm> 海浪拍打礁石 風鈴清脆\n\n"
-                "[Verse 1]\n<vocalise:ah> 銀色月光灑在深藍海面\n潮水輕輕推開記憶的邊界\n\n"
-                "[PreChorus]\n<vocalise:ee> 聽見遠方鯨群的呼喚\n\n"
-                "[Chorus]\n<vocalise:oh> <vibrato> 化作海風飛過無盡彼岸\n{inst_cue} 在星海裡迴旋\n\n"
-                "[Outro]\n<vocalise:ah> 潮聲漸遠 夜色溫柔"
+                "[Intro]\n{weather_cue}\n\n"
+                "[Verse 1]\n銀色月光灑落深海面\n潮水輕推記憶的邊界\n\n"
+                "[PreChorus]\n聽見遠方海風在呼喚\n\n"
+                "[Chorus]\n化作海風飛過那彼岸\n{inst_cue}在星海裡迴旋\n\n"
+                "[Outro]\n潮聲漸遠 夜色真溫柔"
             ),
         ],
     },
@@ -86,10 +86,10 @@ _THEMES = {
         "titles": ["霓虹殘響 2099", "脈衝覺醒", "零號頻率", "超新星信號"],
         "zh": [
             (
-                "[Intro]\n{weather_cue} 系統連線啟動\n\n"
-                "[Verse 1]\n霓虹在濕滑柏油路上閃爍\n重低音脈衝震碎沉睡的脈搏\n\n"
-                "[PreChorus]\n頻率拉升 準備進入超頻模式\n\n"
-                "[Chorus]\n點亮整座賽博城市的夜空\n{inst_cue} 引爆全場共鳴\n\n"
+                "[Intro]\n{weather_cue}\n\n"
+                "[Verse 1]\n霓虹在濕滑街口閃爍\n重低音震碎沉睡脈搏\n\n"
+                "[PreChorus]\n頻率拉升 準備進入超頻\n\n"
+                "[Chorus]\n點亮賽博城市的夜空\n{inst_cue}引爆全場共鳴\n\n"
                 "[Outro]\n信號留存 直到下個黎明"
             ),
         ],
@@ -98,28 +98,29 @@ _THEMES = {
         "titles": ["雨夜琴聲", "霓虹倒影", "微光咖啡館", "晚安城市"],
         "zh": [
             (
-                "[Intro]\n黑膠輕輕轉動 窗外細雨綿綿\n\n"
-                "[Verse 1]\n{inst_cue} 彈著城市微涼的夜色\n晚風把孤單吹成溫柔的歌\n\n"
-                "[PreChorus]\n舉杯敬這段不曾說出口的時光\n\n"
-                "[Chorus]\n讓音樂停留在這一刻別走遠\n繁星替我們記住所有的明天\n\n"
-                "[Outro]\n夜深了 旋律還在耳邊"
+                "[Intro]\n{weather_cue}\n\n"
+                "[Verse 1]\n{inst_cue}彈著微涼的夜色\n晚風吹散孤單的歌聲\n\n"
+                "[PreChorus]\n舉杯敬這沉默的時光\n\n"
+                "[Chorus]\n讓音樂停在這一刻吧\n繁星替我們記住明天\n\n"
+                "[Outro]\n夜已經深 旋律還在耳邊"
             ),
         ],
     },
 }
 
 _INST_ZH = {
-    "electric_guitar": "電吉他",
-    "guzheng": "古箏",
-    "cello": "大提琴",
+    "electric_guitar": "電弦",
+    "guzheng": "箏弦",
+    "koto": "琴弦",
+    "cello": "提琴",
     "piano": "鋼琴",
-    "grand_piano": "平台鋼琴",
-    "erhu": "二胡",
-    "dizi": "竹笛",
-    "violin": "小提琴",
-    "synth_lead": "合成主音",
-    "rock_drums": "爆裂爵士鼓",
-    "taiko": "戰鼓太鼓",
+    "grand_piano": "琴音",
+    "erhu": "胡音",
+    "dizi": "笛聲",
+    "violin": "琴聲",
+    "synth_lead": "脈衝",
+    "rock_drums": "戰鼓",
+    "taiko": "太鼓",
 }
 
 
@@ -184,8 +185,8 @@ def generate_song_title_and_lyrics(
     else:
         pool = theme["zh"]
 
-    inst_zh_names = [_INST_ZH.get(i, i.replace("_", " ")) for i in spec.instruments[:3]]
-    inst_cue = "與".join(inst_zh_names) if inst_zh_names else "琴弦"
+    first_inst = next((i for i in spec.instruments if i in _INST_ZH), "piano")
+    inst_cue = _INST_ZH.get(first_inst, "琴弦")
     if any(k in p for k in ("雷", "暴雨", "暴風雨")):
         weather_cue = "雷雨交加"
     elif any(k in p for k in ("海", "浪")):

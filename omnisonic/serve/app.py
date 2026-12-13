@@ -564,17 +564,24 @@ def generate(req: GenerateRequest, smoke: bool = False) -> Response:
             ),
         )
 
+    seed = req.seed if req.seed is not None else random.randint(1, 2**31 - 1)
+    auto_meta = generate_song_title_and_lyrics(
+        prompt=req.prompt,
+        language=req.language,
+        instrumental=(req.language == "instrumental"),
+        seed=seed,
+    )
+    resolved_lyrics = (req.lyrics or "").strip() or auto_meta["lyrics"]
     spec = parse_one_line_prompt(
         prompt=req.prompt,
         duration_sec=req.duration,
-        explicit_lyrics=req.lyrics,
+        explicit_lyrics=resolved_lyrics,
         explicit_lang=req.language,
         explicit_inst=req.instruments,
         explicit_sfx=req.sfx,
         explicit_vocal=req.vocal_style,
         explicit_bpm=req.bpm,
     )
-    seed = req.seed if req.seed is not None else random.randint(1, 2**31 - 1)
     studio_ready = eng.composer_loaded and eng.vocal_ddsp_loaded
     use_studio = (req.mode == "studio") and (studio_ready or allow_smoke)
 
@@ -634,10 +641,10 @@ def generate(req: GenerateRequest, smoke: bool = False) -> Response:
         meta_obj = {
             "id": out_filename,
             "filename": out_filename,
-            "title": generate_song_title_and_lyrics(req.prompt, seed=seed)["title"],
+            "title": auto_meta["title"],
             "prompt": req.prompt,
             "combined_prompt": req.prompt,
-            "style_tags": f"{spec.language}, {spec.vocal_style}, {', '.join(spec.instruments)}",
+            "style_tags": auto_meta.get("style_tags") or f"{spec.language}, {spec.vocal_style}, {', '.join(spec.instruments)}",
             "lyrics": spec.lyrics,
             "lyric_timeline": studio_meta_out.get("lyric_timeline", []),
             "language": spec.language,

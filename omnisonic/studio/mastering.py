@@ -78,32 +78,35 @@ def _guitar_amp_and_haas(wav: torch.Tensor, sr: int = 44100) -> torch.Tensor:
 
 
 def _studio_vocal_chain(ddsp_vox: torch.Tensor, sr: int, sec_per_beat: float) -> torch.Tensor:
-    """Studio vocal channel strip: HPF + mud cut + 3.1kHz presence + fast leveling comp + warm reverb."""
-    # 1. Subtractive & Presence EQ
+    """Studio vocal channel strip: HPF + de-ess + smooth presence + leveling comp + 38ms pre-delay plate."""
     eq_vox = _fft_filter(
         ddsp_vox,
         sr,
         hp_hz=95.0,
-        lp_hz=13500.0,
+        lp_hz=14500.0,
         lp_order=3,
         bells=(
-            (280.0, 1.4, -2.5),   # Clean low-mid boxiness
-            (3100.0, 1.3, 3.0),   # Upfront vocal presence
-            (7500.0, 1.2, 2.0),   # Breath & consonant clarity
+            (260.0, 1.4, -2.2),    # Clean low-mid boxiness
+            (2800.0, 1.2, 2.2),    # Natural presence
+            (6200.0, 2.0, -2.2),   # Soft de-esser against sibilant fatigue
+            (10500.0, 1.1, 1.5),   # Natural studio air
         ),
     )
-    # 2. Fast RMS Leveling Compressor (soft 3:1 above threshold so every lyric syllable sits forward)
     env_raw = eq_vox.abs().mean(dim=0)
     win = max(1, int(0.025 * sr))
     env = torch.nn.functional.avg_pool1d(env_raw.view(1, 1, -1), kernel_size=win, stride=1, padding=win // 2).view(-1)[: eq_vox.shape[-1]]
     thresh = float(max(0.04, env.mean().item() * 1.15))
-    gain = torch.where(env > thresh, (thresh + (env - thresh) * 0.33) / env.clamp(min=1e-5), torch.ones_like(env))
+    gain = torch.where(env > thresh, (thresh + (env - thresh) * 0.35) / env.clamp(min=1e-5), torch.ones_like(env))
     comp_vox = eq_vox * gain.unsqueeze(0)
-    dry_vox = _rms_normalize(comp_vox, 0.285)
-    # 3. Low-passed stereo plate reverb tail so ambience never blurs consonant diction
-    wet_src = _fft_filter(dry_vox, sr, hp_hz=250.0, lp_hz=3500.0, lp_order=3)
-    rev_full = _stereo_plate_reverb(wet_src, sr, wet=1.0) - wet_src * 0.0
-    return dry_vox + (rev_full - wet_src) * 0.16
+    dry_vox = _rms_normalize(comp_vox, 0.265)
+    # 38ms pre-delay before band-limited plate tail so dry consonants stay razor sharp
+    wet_src = _fft_filter(dry_vox, sr, hp_hz=260.0, lp_hz=3800.0, lp_order=3)
+    rev_full = _stereo_plate_reverb(wet_src, sr, wet=1.0) - wet_src
+    pre_s = int(0.038 * sr)
+    rev_delayed = torch.zeros_like(rev_full)
+    if pre_s < rev_full.shape[-1]:
+        rev_delayed[:, pre_s:] = rev_full[:, :-pre_s]
+    return dry_vox + rev_delayed * 0.11
 
 
 def _clamp_events_register(events: list[NoteEvent], lo_midi: int, hi_midi: int) -> list[NoteEvent]:
@@ -196,26 +199,26 @@ def _humanize_and_enrich_events(
             )
     by_track["chords"] = enriched_chords
 
-    # Inject 2-octave scale-locked glissando sweep leading into each Chorus downbeat!
+    # Inject 2-octave scale-locked glissando sweep strictly inside final PreChorus vocal breath pause (beats 2.5..4.0)
     scale_iv = SCALES.get(arr.scale, (0, 3, 5, 7, 10))
     for sec_name, b0, _ in arr.section_bars:
         if sec_name == "Chorus" and b0 > 0:
             drop_beat = b0 * 4.0
-            run_start = max(0.0, drop_beat - 2.0)
+            run_start = max(0.0, drop_beat - 1.4)
             pitches: list[int] = []
             for octv in (48, 60, 72):
                 for iv in scale_iv:
                     pitches.append(octv + arr.root_pc + iv)
-            pitches = pitches[:12]
-            step_b = 2.0 / float(len(pitches))
+            pitches = pitches[:8]
+            step_b = 1.4 / float(len(pitches))
             for idx, p in enumerate(pitches):
                 by_track["lead1"].append(
                     NoteEvent(
                         track="lead1",
                         start_beat=run_start + idx * step_b,
-                        duration_beats=step_b * 2.2,
-                        midi_pitch=min(96, p),
-                        velocity=min(122, 65 + idx * 5),
+                        duration_beats=step_b * 2.0,
+                        midi_pitch=min(84, p),
+                        velocity=min(115, 65 + idx * 5),
                         section="PreChorus",
                     )
                 )
@@ -375,6 +378,7 @@ def render_full_studio_song(
             sr,
             root_pc=arr.root_pc,
             scale=arr.scale,
+            section_bars=arr.section_bars,
         )
         vocal_stem = _studio_vocal_chain(ddsp_vox, sr, sec_per_beat)
 
@@ -383,6 +387,9 @@ def render_full_studio_song(
     sfx_stem = torch.zeros(2, total_samples, dtype=torch.float32)
     if need_sfx:
         sfx_stem = render_sfx_timeline(spec.sfx_events, chorus_start_sec, total_samples, sr, seed=seed)
+        sfx_peak = float(sfx_stem.abs().max().item())
+        if sfx_peak > 0.45:
+            sfx_stem = sfx_stem * (0.45 / sfx_peak)
 
     # Kick-to-Bass Sidechain Ducking (<120Hz drum punch carves sub pocket in bass)
     if need_inst and need_drums and bass_stem.abs().max() > 1e-6 and drums_stem.abs().max() > 1e-6:
@@ -398,15 +405,20 @@ def render_full_studio_song(
         bells = ((2900.0, 1.3, -3.0),) if (spec.language != "instrumental") else ()
         inst_mid = _fft_filter(inst_mid, sr, hp_hz=130.0, bells=bells)
 
-    if stem_only is None and spec.language != "instrumental" and need_inst:
-        # Mid-Channel Vocal Pocket Ducking: carve -6.5dB center pocket for human lead vocals while keeping Side stereo wide!
+    if stem_only is None and spec.language != "instrumental" and vocal_stem.abs().max() > 1e-5:
         v_env = vocal_stem.abs().mean(dim=0)
         kernel = max(1, int(0.035 * sr))
         v_smooth = torch.nn.functional.avg_pool1d(v_env.view(1, 1, -1), kernel_size=kernel, stride=1, padding=kernel // 2).view(-1)[:total_samples]
-        duck = 1.0 - torch.clamp(v_smooth * 3.2, 0.0, 0.53)
-        mid_ch = 0.5 * (inst_mid[0] + inst_mid[1]) * duck
-        side_ch = 0.5 * (inst_mid[0] - inst_mid[1])
-        inst_mid = torch.stack([mid_ch + side_ch, mid_ch - side_ch], dim=0)
+        if need_inst:
+            # Mid-Channel Vocal Pocket Ducking: carve -6.5dB center pocket for human lead vocals while keeping Side stereo wide!
+            duck = 1.0 - torch.clamp(v_smooth * 3.2, 0.0, 0.53)
+            mid_ch = 0.5 * (inst_mid[0] + inst_mid[1]) * duck
+            side_ch = 0.5 * (inst_mid[0] - inst_mid[1])
+            inst_mid = torch.stack([mid_ch + side_ch, mid_ch - side_ch], dim=0)
+        if need_sfx and sfx_stem.abs().max() > 1e-5:
+            # Vocal-to-SFX Sidechain Ducking (-15dB when singing so storm/rain/blade never drown lyrics!)
+            sfx_duck = 1.0 - torch.clamp(v_smooth * 3.8, 0.0, 0.82)
+            sfx_stem = sfx_stem * sfx_duck.unsqueeze(0)
 
     if need_inst:
         inst_mid = _stereo_plate_reverb(inst_mid, sr, wet=0.18)
@@ -443,7 +455,7 @@ def render_full_studio_song(
         out_audio = torch.tanh(sfx_stem * 1.1) * 0.96
     else:
         music_mix = (inst_mid + bass_stem + drums_stem) * inst_dyn.unsqueeze(0) + vocal_stem * vox_dyn.unsqueeze(0)
-        out_audio = _mastering_chain(music_mix + sfx_stem * 0.90)
+        out_audio = _mastering_chain(music_mix + sfx_stem * 0.58)
 
     lyric_timeline = _build_lyric_timeline(spec.lyrics, arr.section_bars, sec_per_beat, spec.duration_sec)
     meta = {

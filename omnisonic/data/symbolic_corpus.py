@@ -271,48 +271,61 @@ def generate_training_song_tokens(rng: random.Random | None = None, max_len: int
             toks.append(BAR_ID)
             toks.append(chord_token(cname))
 
-            # 1. Vocal track (active ONLY in Verse, PreChorus, Chorus — Call-Response-Climb-Cadence + real motifs!)
+            # 1. Vocal track (active ONLY in Verse, PreChorus, Chorus — >=0.75-beat singable notes + phrase breath rest!)
             if sec_name in ("Verse", "PreChorus", "Chorus"):
                 toks.append(track_token("vocal"))
-                base_oct = 64 if sec_name == "Chorus" else 60
+                base_oct = 62 if sec_name == "Chorus" else (60 if sec_name == "PreChorus" else 58)
+                lo_v, hi_v = (62, 72) if sec_name == "Chorus" else ((60, 70) if sec_name == "PreChorus" else (58, 68))
                 vel_v = 7 if sec_name == "Chorus" else 5
-                if sec_name == "Verse":
+                is_phrase_tail = (sec_local_bar % 2 == 1) or (sec_local_bar == n_bars - 1)
+                if is_phrase_tail:
                     patterns = [
-                        [(0, 2), (2, 2), (4, 3), (7, 3)],
-                        [(0, 3), (3, 1), (4, 2), (6, 4)],
-                        [(0, 2), (2, 4), (6, 2), (8, 3)],
-                        [(2, 2), (4, 2), (6, 2), (8, 2)],
-                        [(0, 2), (3, 2), (5, 2), (7, 3)],
+                        [(0, 4), (4, 4), (8, 5)],
+                        [(0, 3), (3, 4), (7, 6)],
+                        [(0, 4), (4, 3), (7, 5)],
+                    ]
+                elif sec_name == "Verse":
+                    patterns = [
+                        [(0, 4), (4, 4), (8, 4), (12, 4)],
+                        [(0, 5), (5, 3), (8, 4), (12, 4)],
+                        [(0, 4), (4, 5), (9, 3), (12, 4)],
                     ]
                 elif sec_name == "PreChorus":
                     patterns = [
-                        [(0, 2), (2, 2), (4, 2), (6, 2), (8, 4)],
-                        [(0, 3), (3, 3), (6, 2), (8, 2), (10, 4)],
-                        [(0, 2), (2, 2), (4, 3), (7, 3), (10, 4)],
+                        [(0, 4), (4, 4), (8, 4), (12, 4)],
+                        [(0, 6), (6, 3), (9, 3), (12, 4)],
                     ]
                 else:
-                    # Soaring Chorus hook with 5th/6th leaps & sustained cadence
                     patterns = [
-                        [(0, 3), (3, 3), (6, 2), (8, 2), (10, 2), (12, 4)],
-                        [(0, 2), (2, 2), (4, 4), (8, 2), (10, 2), (12, 4)],
-                        [(0, 4), (4, 2), (6, 2), (8, 4), (12, 4)],
-                        [(0, 2), (3, 3), (6, 3), (9, 3), (12, 4)],
+                        [(0, 4), (4, 4), (8, 4), (12, 4)],
+                        [(0, 6), (6, 2), (8, 4), (12, 4)],
+                        [(0, 4), (4, 3), (7, 5), (12, 4)],
                     ]
                 pat = patterns[(bar_idx + r.randint(0, 1)) % len(patterns)]
+                prev_v_pitch: int | None = None
                 for idx_p, (pos, dur) in enumerate(pat):
-                    if chosen_real_motif is not None and idx_p < len(chosen_real_motif):
+                    if pos in (0, 8):
+                        iv_step = triad[0 if pos == 0 else (idx_p % 3)]
+                    elif chosen_real_motif is not None and idx_p < len(chosen_real_motif):
                         iv_step = chosen_real_motif[idx_p][0]
                     else:
-                        leap = 7 if (sec_name == "Chorus" and idx_p == 2) else 0
+                        leap = 5 if (sec_name == "Chorus" and idx_p == 2) else 0
                         iv_step = triad[idx_p % 3] + leap
-                    climb = (idx_p % 4) * 2 if sec_name == "Chorus" else (idx_p % 3)
-                    raw_pitch = base_oct + root_pc + iv_step + climb + (motif_offsets[idx_p % 4] if sec_name == "Chorus" else 0)
-                    while raw_pitch > 76:
+                    climb = (idx_p % 3) * 2 if sec_name == "Chorus" else (idx_p % 2)
+                    raw_pitch = base_oct + root_pc + iv_step + climb
+                    while raw_pitch > hi_v:
                         raw_pitch -= 12
-                    while raw_pitch < 57:
+                    while raw_pitch < lo_v:
                         raw_pitch += 12
-                    pitch = _snap_to_scale(raw_pitch, root_pc, scale_iv)
-                    pitch = max(57, min(76, pitch))
+                    pitch = max(lo_v, min(hi_v, _snap_to_scale(raw_pitch, root_pc, scale_iv)))
+                    if prev_v_pitch is not None and abs(pitch - prev_v_pitch) > 5:
+                        cands = [
+                            m for m in range(lo_v, hi_v + 1)
+                            if ((m - root_pc) % 12) in scale_iv and abs(m - prev_v_pitch) <= 5
+                        ]
+                        if cands:
+                            pitch = min(cands, key=lambda m: abs(m - pitch))
+                    prev_v_pitch = pitch
                     toks.extend([POS_OFFSET + pos, NOTE_OFFSET + pitch, DUR_OFFSET + (dur - 1), VEL_OFFSET + vel_v])
 
             # 2. Lead 1 (Electric guitar / Guzheng / Piano: arpeggiated Intro/Outro, breath-gap response fills in Verse!)
