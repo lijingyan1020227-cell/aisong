@@ -40,6 +40,11 @@ class ParsedSongSpec:
     sfx_events: list[TimelineSFXEvent] = field(default_factory=list)
     lyrics: str = ""
     custom_lyrics: bool = False
+    target_root_pc: int | None = None
+    target_scale: str | None = None
+    register_bias: str = "normal"        # low | normal | high
+    drum_style: str = "auto"             # rock | acoustic | ballad_soft | ancient_perc | jazz_swing | edm_club | trap_808 | orchestral | none
+    melody_character: str = "balanced"   # energetic_leap | lyrical_flowing | pentatonic_grace | rhythmic_rap | ethereal_long | bouncy_pop
 
 
 _BPM_RE = re.compile(r"(\d{2,3})\s*bpm", re.IGNORECASE)
@@ -74,14 +79,111 @@ def _infer_bpm(prompt_lower: str) -> float:
     if any(k in prompt_lower for k in ("搖滾", "rock", "燃", "metal", "金屬", "anime", "動漫")):
         return 124.0
     if any(k in prompt_lower for k in ("edm", "電音", "techno", "house", "舞曲", "drop")):
-        return 124.0
+        return 126.0
+    if any(k in prompt_lower for k in ("輕快", "活潑", "快樂", "歡快", "陽光", "bouncy", "funk")):
+        return 118.0
     if any(k in prompt_lower for k in ("古風", "中國風", "武俠", "國風", "古箏", "二胡")):
-        return 96.0
+        return 94.0
+    if any(k in prompt_lower for k in ("jazz", "爵士", "r&b", "rnb", "soul", "lofi", "lo-fi", "慵懶", "blues")):
+        return 88.0
     if any(k in prompt_lower for k in ("hip hop", "hiphop", "trap", "饒舌", "說唱")):
         return 92.0
-    if any(k in prompt_lower for k in ("抒情", "ballad", "慢歌", "民謠", "ambient", "環境")):
+    if any(k in prompt_lower for k in ("抒情", "ballad", "慢歌", "民謠", "ambient", "環境", "治癒", "悲傷")):
         return 76.0
-    return 110.0
+    return 108.0
+
+
+_NOTE_PC_MAP = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+_KEY_ZH_PREFIX_RE = re.compile(r"([升降])\s*([A-G])\s*(大調|小調|major|minor|maj|min|m)?")
+_KEY_STD_RE = re.compile(r"(?<![A-Za-z])([A-G])\s*(#|♯|b|♭)?\s*(大調|小調|major|minor|maj|min|m\b)")
+
+
+def _infer_key_scale_and_register(prompt: str, vocal_style: str) -> tuple[int | None, str | None, str, str, str]:
+    """Parses explicit musical key, mood-faithful scale, vocal register bias, drum style & melody character."""
+    p_low = prompt.lower()
+    target_root: int | None = None
+    target_scale: str | None = None
+
+    m_zh = _KEY_ZH_PREFIX_RE.search(prompt)
+    if m_zh:
+        acc, note, qual = m_zh.group(1), m_zh.group(2), (m_zh.group(3) or "").lower()
+        target_root = (_NOTE_PC_MAP[note] + (1 if acc == "升" else -1)) % 12
+        if qual in ("小調", "minor", "min", "m"):
+            target_scale = "minor"
+        elif qual in ("大調", "major", "maj"):
+            target_scale = "major"
+    else:
+        for m in _KEY_STD_RE.finditer(prompt):
+            note, acc, qual = m.group(1), (m.group(2) or ""), (m.group(3) or "").lower()
+            delta = 1 if acc in ("#", "♯") else (-1 if acc in ("b", "♭") else 0)
+            target_root = (_NOTE_PC_MAP[note] + delta) % 12
+            if qual in ("小調", "minor", "min", "m"):
+                target_scale = "minor"
+            elif qual in ("大調", "major", "maj"):
+                target_scale = "major"
+            break
+
+    is_asian = any(k in p_low for k in ("古風", "中國風", "武俠", "國風", "古箏", "二胡", "琵琶", "竹笛", "尺八", "五聲"))
+    is_rock = any(k in p_low for k in ("搖滾", "rock", "燃", "metal", "金屬", "anime", "動漫"))
+    is_jazz_rnb = any(k in p_low for k in ("爵士", "jazz", "r&b", "rnb", "soul", "靈魂", "慵懶", "lofi", "lo-fi", "funk", "city pop"))
+    is_edm = any(k in p_low for k in ("電音", "edm", "cyber", "賽博", "techno", "house"))
+    is_epic = any(k in p_low for k in ("史詩", "交響", "epic", "orchestra", "哥德", "gothic"))
+    is_happy = any(k in p_low for k in ("快樂", "歡快", "陽光", "甜美", "輕快", "活潑", "青春", "清新", "幸福", "希望", "happy", "sunny", "bright", "uplifting", "sweet", "大調"))
+    is_sad = any(k in p_low for k in ("悲傷", "憂鬱", "淒美", "心碎", "孤單", "難過", "眼淚", "哭", "黑暗", "離別", "思念", "小調", "sad", "melancholic", "dark", "tragic"))
+
+    if target_scale is None:
+        if is_asian:
+            target_scale = "pentatonic_major" if is_happy and not is_sad else "pentatonic_minor"
+        elif is_jazz_rnb and not is_rock:
+            target_scale = "dorian"
+        elif is_epic and not is_happy:
+            target_scale = "harmonic_minor"
+        elif is_sad:
+            target_scale = "minor"
+        elif is_happy and not is_rock:
+            target_scale = "major"
+
+    # Register bias
+    if any(k in p_low for k in ("高音", "高亢", "女高音", "男高音", "清亮", "激昂", "穿雲", "soprano", "tenor", "high")) or vocal_style in ("female_soprano_opera", "male_tenor_opera"):
+        reg_bias = "high"
+    elif any(k in p_low for k in ("低沉", "低音", "磁性", "渾厚", "深沉", "男低音", "大叔", "baritone", "low", "deep")) or vocal_style in ("male_baritone",):
+        reg_bias = "low"
+    else:
+        reg_bias = "normal"
+
+    # Drum style
+    if any(k in p_low for k in ("無鼓", "純鋼琴", "純吉他", "清唱", "無打擊", "no drums")):
+        drum_style = "none"
+    elif is_asian and not is_rock and not is_edm:
+        drum_style = "ancient_perc"
+    elif is_jazz_rnb:
+        drum_style = "jazz_swing"
+    elif any(k in p_low for k in ("trap", "饒舌", "說唱", "hip hop", "hiphop", "808")):
+        drum_style = "trap_808"
+    elif is_edm:
+        drum_style = "edm_club"
+    elif is_rock:
+        drum_style = "rock"
+    elif is_epic:
+        drum_style = "orchestral"
+    elif any(k in p_low for k in ("抒情", "慢歌", "民謠", "ballad", "悲傷", "溫柔", "治癒", "acoustic")):
+        drum_style = "ballad_soft"
+    else:
+        drum_style = "acoustic"
+
+    # Melody character
+    if any(k in p_low for k in ("饒舌", "說唱", "rap", "fast")):
+        mel_char = "rhythmic_rap"
+    elif is_rock or any(k in p_low for k in ("爆發", "激昂", "燃", "跳躍", "活潑", "輕快", "bouncy")):
+        mel_char = "energetic_leap" if (is_rock or "爆發" in p_low or "激昂" in p_low) else "bouncy_pop"
+    elif is_asian or "悠揚" in p_low or "五聲" in p_low:
+        mel_char = "pentatonic_grace"
+    elif any(k in p_low for k in ("空靈", "吟唱", "ethereal", "環境")):
+        mel_char = "ethereal_long"
+    else:
+        mel_char = "lyrical_flowing"
+
+    return target_root, target_scale, reg_bias, drum_style, mel_char
 
 
 def _infer_language_and_vocal(
@@ -107,10 +209,13 @@ def _infer_language_and_vocal(
         elif explicit_vocal.strip() in VOCAL_STYLE_ALIASES:
             vocal = VOCAL_STYLE_ALIASES[explicit_vocal.strip()]
     else:
+        rem_v = p_low
         for alias in sorted(VOCAL_STYLE_ALIASES.keys(), key=len, reverse=True):
-            if alias.lower() in p_low:
-                vocal = VOCAL_STYLE_ALIASES[alias]
-                break
+            al_low = alias.lower()
+            if al_low in rem_v:
+                if vocal == "none":
+                    vocal = VOCAL_STYLE_ALIASES[alias]
+                rem_v = rem_v.replace(al_low, " ")
 
     # Language detection
     if explicit_lang and explicit_lang in LANG_TO_ID:
@@ -144,12 +249,46 @@ def _infer_language_and_vocal(
     if vocal == "none" and lang != "instrumental":
         if lang == "vocalise":
             vocal = "vocalise_angelic_ah"
+        elif any(k in p_low for k in ("對唱", "男女合唱", "男女對唱", "duet")):
+            vocal = "duet_male_female"
+        elif any(k in p_low for k in ("大合唱", "唱詩班", "choir")):
+            vocal = "epic_choir"
+        elif "男" in p_low or "male" in p_low or "baritone" in p_low or "tenor" in p_low:
+            if any(k in p_low for k in ("低沉", "磁性", "渾厚", "低音", "大叔", "爵士", "慵懶", "baritone")):
+                vocal = "male_baritone"
+            elif any(k in p_low for k in ("嘶吼", "重金屬", "metal", "screamo")):
+                vocal = "male_screamo_metal"
+            elif any(k in p_low for k in ("饒舌", "說唱", "rap", "trap")):
+                vocal = "male_rap_flow"
+            elif any(k in p_low for k in ("r&b", "rnb", "假音", "靈魂")):
+                vocal = "male_rnb_falsetto"
+            elif any(k in p_low for k in ("高音", "高亢", "激昂", "tenor", "歌劇")):
+                vocal = "male_tenor_opera"
+            elif any(k in p_low for k in ("搖滾", "rock", "燃")):
+                vocal = "male_rock_raspy"
+            elif any(k in p_low for k in ("抒情", "溫柔", "慢歌", "ballad", "悲傷")):
+                vocal = "male_mandarin_ballad"
+            else:
+                vocal = "male_pop"
         elif lang == "ja":
-            vocal = "female_anime_rock" if "燃" in p_low or "搖滾" in p_low else "female_pop"
-        elif "男" in p_low or "male" in p_low:
-            vocal = "male_rock_raspy" if ("搖滾" in p_low or "rock" in p_low) else "male_pop"
+            vocal = "female_anime_rock" if ("燃" in p_low or "搖滾" in p_low) else "female_pop"
         else:
-            vocal = "female_rock_belting" if ("燃" in p_low or "搖滾" in p_low) else "female_pop"
+            if any(k in p_low for k in ("女高音", "歌劇", "soprano")):
+                vocal = "female_soprano_opera"
+            elif any(k in p_low for k in ("氣音", "耳語", "空靈", "治癒", "輕聲", "溫柔")):
+                vocal = "female_airy_whisper"
+            elif any(k in p_low for k in ("爵士", "慵懶", "磁性", "r&b", "rnb", "soul")):
+                vocal = "female_rnb_soul"
+            elif any(k in p_low for k in ("古風", "民謠", "folk")):
+                vocal = "female_folk_warm"
+            elif any(k in p_low for k in ("燃", "動漫", "anime")):
+                vocal = "female_anime_rock"
+            elif any(k in p_low for k in ("搖滾", "rock", "爆發", "高亢")):
+                vocal = "female_rock_belting"
+            elif any(k in p_low for k in ("抒情", "悲傷", "慢歌", "ballad")):
+                vocal = "female_mandarin_ballad"
+            else:
+                vocal = "female_pop"
 
     return lang, vocal
 
@@ -169,6 +308,9 @@ def parse_one_line_prompt(
     dur = float(max(4.0, min(180.0, duration_sec)))
     bpm = float(explicit_bpm) if explicit_bpm else _infer_bpm(p_low)
     lang, vocal = _infer_language_and_vocal(prompt, explicit_lang, explicit_vocal, explicit_lyrics)
+    target_root_pc, target_scale, register_bias, drum_style, melody_character = _infer_key_scale_and_register(
+        prompt, vocal
+    )
 
     # Instruments
     inst_set: list[str] = []
@@ -183,14 +325,21 @@ def parse_one_line_prompt(
                     if mapped not in inst_set:
                         inst_set.append(mapped)
     else:
+        rem_p = p_low
         for alias in sorted(INSTRUMENT_ALIASES.keys(), key=len, reverse=True):
-            if alias.lower() in p_low:
+            al_low = alias.lower()
+            if al_low in rem_p:
                 for mapped in INSTRUMENT_ALIASES[alias]:
                     if mapped not in inst_set:
                         inst_set.append(mapped)
+                rem_p = rem_p.replace(al_low, " ")
 
     if not inst_set:
-        if any(k in p_low for k in ("搖滾", "rock", "燃", "anime")):
+        if any(k in p_low for k in ("爵士", "jazz", "r&b", "rnb", "soul", "lofi", "lo-fi", "慵懶")):
+            inst_set = ["saxophone", "electric_piano_rhodes", "contrabass", "jazz_drums"]
+        elif any(k in p_low for k in ("饒舌", "說唱", "hip hop", "hiphop", "trap")):
+            inst_set = ["synth_bass_808", "electric_piano_rhodes", "synth_lead", "trap_drums"]
+        elif any(k in p_low for k in ("搖滾", "rock", "燃", "anime")):
             inst_set = ["electric_guitar", "bass_guitar", "rock_drums", "piano"]
         elif any(k in p_low for k in ("古風", "中國風", "武俠", "國風")):
             inst_set = ["guzheng", "erhu", "dizi", "taiko"]
@@ -198,6 +347,8 @@ def parse_one_line_prompt(
             inst_set = ["synth_lead", "synth_pad", "synth_bass_808", "edm_four_on_floor"]
         elif any(k in p_low for k in ("史詩", "交響", "epic", "orchestra")):
             inst_set = ["string_ensemble", "brass_section", "timpani", "choir_pad"]
+        elif any(k in p_low for k in ("民謠", "folk", "鄉村", "country")):
+            inst_set = ["acoustic_guitar", "violin", "harmonica", "cello"]
         else:
             inst_set = ["piano", "acoustic_guitar", "cello", "acoustic_drums"]
 
@@ -322,4 +473,9 @@ def parse_one_line_prompt(
         sfx_events=sfx_events,
         lyrics=lyrics,
         custom_lyrics=is_custom_lyrics,
+        target_root_pc=target_root_pc,
+        target_scale=target_scale,
+        register_bias=register_bias,
+        drum_style=drum_style,
+        melody_character=melody_character,
     )

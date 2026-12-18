@@ -21,8 +21,10 @@ SCALES: dict[str, tuple[int, ...]] = {
     "pentatonic_minor": (0, 3, 5, 7, 10),
     "dorian": (0, 2, 3, 5, 7, 9, 10),
     "harmonic_minor": (0, 2, 3, 5, 7, 8, 11),
+    "pentatonic_major": (0, 2, 4, 7, 9),
+    "hirajoshi": (0, 2, 3, 7, 8),
 }
-SCALE_NAMES = list(SCALES.keys())
+SCALE_NAMES = ["minor", "major", "pentatonic_minor", "dorian", "harmonic_minor"]
 SECTIONS = ["Intro", "Verse", "PreChorus", "Chorus", "Bridge", "Outro"]
 TRACKS = ["vocal", "lead1", "lead2", "chords", "bass", "drums"]
 
@@ -252,21 +254,26 @@ def generate_training_song_tokens(rng: random.Random | None = None, max_len: int
         tempo_token(bpm),
     ]
 
-    # Compact 8-bar canonical arc per training sequence: Intro(1) -> Verse(2) -> PreChorus(1) -> Chorus(3) -> Outro(1)
+    # Evolving 12-bar dramatic arc: Intro(1) -> Verse(4) -> PreChorus(2) -> Chorus(4) -> Outro(1)
     arc = [
         ("Intro", 1),
-        ("Verse", 2),
-        ("PreChorus", 1),
-        ("Chorus", 3),
+        ("Verse", 4),
+        ("PreChorus", 2),
+        ("Chorus", 4),
         ("Outro", 1),
     ]
+    verse_prog = prog
+    chorus_prog = r.choice(_GENRE_PROGRESSIONS[genre])
+    if chorus_prog == verse_prog and len(_GENRE_PROGRESSIONS[genre]) > 1:
+        chorus_prog = [p for p in _GENRE_PROGRESSIONS[genre] if p != verse_prog][0]
 
     motif_offsets = [r.choice([0, 2, 4, 5, 7]) for _ in range(4)]
     bar_idx = 0
     for sec_name, n_bars in arc:
         toks.append(section_token(sec_name))
         for sec_local_bar in range(n_bars):
-            cname = prog[bar_idx % len(prog)]
+            active_prog = chorus_prog if sec_name in ("PreChorus", "Chorus") else verse_prog
+            cname = active_prog[(bar_idx + sec_local_bar) % len(active_prog)]
             triad = CHORD_TRIADS[cname]
             toks.append(BAR_ID)
             toks.append(chord_token(cname))
@@ -328,30 +335,38 @@ def generate_training_song_tokens(rng: random.Random | None = None, max_len: int
                     prev_v_pitch = pitch
                     toks.extend([POS_OFFSET + pos, NOTE_OFFSET + pitch, DUR_OFFSET + (dur - 1), VEL_OFFSET + vel_v])
 
-            # 2. Lead 1 (Electric guitar / Guzheng / Piano: arpeggiated Intro/Outro, breath-gap response fills in Verse!)
+            # 2. Lead 1 (Active evolving solo/counter-melody across ALL bars — A-A'-B-C 4-bar phrase arc!)
             toks.append(track_token("lead1"))
+            lead_dir = sec_local_bar % 4
             if sec_name in ("Intro", "Outro"):
                 lead_pos = [0, 2, 4, 6, 8, 10, 12, 14] if genre in ("ancient_cn", "anime_rock", "pop") else [0, 4, 8, 12]
-                oct_l = 67
+                oct_l = 66
             elif sec_name == "Verse":
-                lead_pos = [10, 12, 14]
-                oct_l = 60
+                lead_pos = [0, 4, 8, 10, 12, 14] if lead_dir in (1, 3) else [2, 6, 10, 12, 14]
+                oct_l = 62 + (2 if lead_dir in (1, 2) else 0)
+            elif sec_name == "PreChorus":
+                lead_pos = [0, 2, 4, 6, 8, 10, 12, 14]
+                oct_l = 64 + sec_local_bar * 2
             else:
-                lead_pos = [0, 2, 4, 6, 8, 10, 12, 14] if (sec_name == "Chorus" and genre in ("ancient_cn", "anime_rock")) else [0, 4, 8, 12]
-                oct_l = 72 if sec_name == "Chorus" else 62
+                lead_pos = [0, 2, 4, 6, 8, 10, 12, 14] if lead_dir in (0, 2) else [0, 3, 6, 8, 10, 12, 14]
+                oct_l = 70 + (2 if lead_dir in (1, 2) else 0)
             for idx_p, pos in enumerate(lead_pos):
-                arp_jump = 12 if (len(lead_pos) == 8 and idx_p % 4 == 3) else 0
-                pitch = _snap_to_scale(oct_l + root_pc + triad[idx_p % 3] + arp_jump, root_pc, scale_iv)
-                dur = 2 if len(lead_pos) != 4 else 4
-                vel_l = 5 if sec_name in ("Intro", "Chorus") else 3
+                deg_step = motif_offsets[(idx_p + sec_local_bar) % 4] + (lead_dir * 2 if lead_dir < 3 else -1)
+                arp_jump = 7 if (len(lead_pos) >= 6 and idx_p == len(lead_pos) - 1 and lead_dir == 3) else 0
+                pitch = _snap_to_scale(oct_l + root_pc + triad[idx_p % 3] + (deg_step % 5) + arp_jump, root_pc, scale_iv)
+                dur = 2 if len(lead_pos) >= 6 else 4
+                vel_l = 6 if sec_name in ("Intro", "Chorus") else 4
                 toks.extend([POS_OFFSET + pos, NOTE_OFFSET + pitch, DUR_OFFSET + (dur - 1), VEL_OFFSET + vel_l])
 
-            # 3. Lead 2 (Cello / Strings counter-melody)
+            # 3. Lead 2 (Moving cello/erhu/strings counter-line — never static root drone)
             if sec_name != "Intro" or genre in ("orchestral", "ancient_cn"):
                 toks.append(track_token("lead2"))
-                for idx_p, pos in enumerate([0, 8]):
-                    pitch = _snap_to_scale(55 + root_pc + triad[(idx_p + 1) % 3], root_pc, scale_iv)
-                    toks.extend([POS_OFFSET + pos, NOTE_OFFSET + pitch, DUR_OFFSET + 7, VEL_OFFSET + (5 if sec_name == "Chorus" else 3)])
+                l2_positions = [0, 4, 8, 12] if sec_name in ("PreChorus", "Chorus") else [0, 6, 10]
+                for idx_p, pos in enumerate(l2_positions):
+                    contour_step = (idx_p + sec_local_bar) % 3
+                    pitch = _snap_to_scale(54 + root_pc + triad[contour_step] + (2 if sec_local_bar % 2 == 1 and idx_p == 1 else 0), root_pc, scale_iv)
+                    l2_dur = 4 if len(l2_positions) == 4 else 5
+                    toks.extend([POS_OFFSET + pos, NOTE_OFFSET + pitch, DUR_OFFSET + (l2_dur - 1), VEL_OFFSET + (5 if sec_name == "Chorus" else 4)])
 
             # 4. Chords (PreChorus stop-time break on final bar beats 3-4 before Chorus drop!)
             toks.append(track_token("chords"))

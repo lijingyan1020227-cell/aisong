@@ -294,29 +294,176 @@ def _infer_genre_and_scale(spec: ParsedSongSpec) -> tuple[str, str]:
     p = spec.raw_prompt.lower()
     # Match high-energy modern genres BEFORE fusion instruments (e.g. "燃系搖滾 + 古箏" -> anime_rock)
     if any(k in p for k in ("日系", "動漫", "燃系", "anime")):
-        return "anime_rock", "minor"
-    if any(k in p for k in ("搖滾", "rock", "金屬", "metal", "拔刀")):
-        return "rock", "minor"
-    if any(k in p for k in ("電音", "edm", "cyber", "賽博")):
-        return "edm", "minor"
-    if any(k in p for k in ("古風", "中國風", "武俠", "古箏", "二胡", "琵琶", "尺八")):
-        return "ancient_cn", "pentatonic_minor"
-    if any(k in p for k in ("交響", "史詩", "orchestra", "epic")):
-        return "orchestral", "harmonic_minor"
-    if any(k in p for k in ("抒情", "ballad", "鋼琴", "治癒")):
-        return "ballad", "major"
-    return "pop", "minor"
+        genre, def_scale = "anime_rock", "minor"
+    elif any(k in p for k in ("搖滾", "rock", "金屬", "metal", "拔刀")):
+        genre, def_scale = "rock", "minor"
+    elif any(k in p for k in ("電音", "edm", "cyber", "賽博")):
+        genre, def_scale = "edm", "minor"
+    elif any(k in p for k in ("古風", "中國風", "武俠", "國風", "古箏", "二胡", "琵琶", "尺八")):
+        genre, def_scale = "ancient_cn", "pentatonic_minor"
+    elif any(k in p for k in ("交響", "史詩", "orchestra", "epic")):
+        genre, def_scale = "orchestral", "harmonic_minor"
+    elif any(k in p for k in ("抒情", "ballad", "慢歌", "民謠", "治癒")):
+        genre, def_scale = "ballad", "minor"
+    else:
+        genre, def_scale = "pop", "major"
+
+    scale = spec.target_scale or def_scale
+    return genre, scale
 
 
-_FOUR_BAR_PROGS: dict[str, list[str]] = {
-    "anime_rock": ["VI", "VII", "v", "vi"],
-    "rock": ["i", "VI", "III", "VII"],
-    "pop": ["I", "V", "vi", "IV"],
-    "ballad": ["I", "V", "vi", "iii"],
-    "ancient_cn": ["i", "VI", "iv", "v"],
-    "orchestral": ["i", "VI", "iv", "V"],
-    "edm": ["i", "VI", "III", "VII"],
+_SECTION_EIGHT_BAR_PROGS: dict[str, dict[str, list[str]]] = {
+    "anime_rock": {
+        "Verse": ["vi", "IV", "I", "V", "vi", "iii", "IV", "V"],
+        "PreChorus": ["IV", "V", "iii", "vi", "ii", "V", "IV", "V"],
+        "Chorus": ["VI", "VII", "v", "vi", "VI", "VII", "III", "V"],
+    },
+    "rock": {
+        "Verse": ["i", "VII", "VI", "VII", "i", "iv", "VI", "v"],
+        "PreChorus": ["iv", "i", "VI", "V", "iv", "VII", "VI", "V"],
+        "Chorus": ["i", "VI", "III", "VII", "i", "iv", "VI", "V"],
+    },
+    "pop": {
+        "Verse": ["I", "V", "vi", "iii", "IV", "I", "ii", "V"],
+        "PreChorus": ["IV", "V", "iii", "vi", "ii", "IV", "V", "V"],
+        "Chorus": ["I", "V", "vi", "IV", "IV", "I", "ii", "V"],
+    },
+    "ballad": {
+        "Verse": ["i", "iv", "VII", "III", "VI", "ii", "V", "i"],
+        "PreChorus": ["iv", "VII", "III", "VI", "ii", "iv", "V", "V"],
+        "Chorus": ["VI", "VII", "i", "III", "iv", "i", "VI", "V"],
+    },
+    "ancient_cn": {
+        "Verse": ["i", "VI", "III", "VII", "i", "iv", "VI", "v"],
+        "PreChorus": ["iv", "i", "VI", "v", "III", "VI", "iv", "v"],
+        "Chorus": ["VI", "VII", "i", "III", "iv", "i", "VI", "V"],
+    },
+    "orchestral": {
+        "Verse": ["i", "VI", "iv", "V", "i", "III", "VI", "V"],
+        "PreChorus": ["iv", "VI", "ii", "V", "III", "VI", "iv", "V"],
+        "Chorus": ["i", "VI", "iv", "V", "III", "VII", "VI", "V"],
+    },
+    "edm": {
+        "Verse": ["i", "VI", "III", "VII", "i", "v", "VI", "VII"],
+        "PreChorus": ["iv", "VI", "III", "VII", "iv", "VI", "v", "V"],
+        "Chorus": ["VI", "VII", "i", "III", "VI", "VII", "i", "V"],
+    },
 }
+
+
+def _build_genre_bar_drums(
+    drum_style: str,
+    genre: str,
+    sec_name: str,
+    b_idx: int,
+    rep_count: int,
+) -> list[NoteEvent]:
+    """Synthesizes genre-matched, non-monotonous MIDI drum events."""
+    if drum_style == "none":
+        return []
+    style = drum_style if drum_style != "auto" else (
+        "ancient_perc" if genre == "ancient_cn" else (
+            "edm_club" if genre == "edm" else (
+                "orchestral" if genre == "orchestral" else (
+                    "ballad_soft" if genre == "ballad" else ("rock" if genre in ("rock", "anime_rock") else "acoustic")
+                )
+            )
+        )
+    )
+    b0 = b_idx * 4.0
+    evs: list[NoteEvent] = []
+
+    def _add(st: float, dur: float, pitch: int, vel: int) -> None:
+        evs.append(NoteEvent("drums", b0 + st, dur, pitch, max(30, min(127, vel)), sec_name))
+
+    if sec_name == "Intro":
+        if style == "ancient_perc":
+            _add(0.0, 0.75, 41, 78)
+            _add(2.0, 0.5, 37, 68)
+            _add(3.5, 0.5, 43, 82)
+        elif style in ("ballad_soft", "jazz_swing"):
+            _add(0.0, 0.5, 51, 68)
+            _add(2.0, 0.5, 37, 62)
+        else:
+            _add(0.0, 0.5, 49, 98)
+            _add(0.0, 0.5, 36, 98)
+            _add(2.0, 0.5, 36, 92)
+            _add(3.5, 0.25, 38, 96)
+            _add(3.75, 0.25, 43, 102)
+        return evs
+
+    if sec_name == "Outro":
+        _add(0.0, 1.0, 49 if style != "ancient_perc" else 51, 76)
+        _add(0.0, 0.5, 41 if style == "ancient_perc" else 36, 72)
+        return evs
+
+    is_turn = (rep_count % 4 == 3)
+    if style == "ancient_perc":
+        k_vel = 88 if sec_name == "Chorus" else 68
+        _add(0.0, 0.75, 41, k_vel)
+        _add(2.0, 0.75, 43, k_vel - 6)
+        if sec_name in ("PreChorus", "Chorus"):
+            _add(1.5, 0.25, 37, 64)
+            _add(3.0, 0.5, 45, k_vel - 4)
+            _add(3.5, 0.5, 37, 68)
+        if sec_name == "Chorus" and rep_count == 0:
+            _add(0.0, 1.0, 49, 86)
+    elif style == "jazz_swing":
+        for bt in (0.0, 1.0, 1.67, 2.0, 3.0, 3.67):
+            _add(bt, 0.3, 51, 74 if sec_name == "Chorus" else 62)
+        for bt in (1.0, 3.0):
+            _add(bt, 0.25, 44, 68)
+        _add(0.0, 0.5, 36, 62)
+        _add(2.0, 0.5, 36, 58)
+        _add(1.5, 0.25, 37 if sec_name == "Verse" else 38, 60)
+        _add(3.33, 0.25, 37 if sec_name == "Verse" else 38, 64)
+    elif style == "ballad_soft":
+        _add(0.0, 0.5, 36, 74 if sec_name == "Chorus" else 60)
+        _add(2.25, 0.5, 36, 68 if sec_name == "Chorus" else 56)
+        sn = 37 if sec_name == "Verse" else 38
+        _add(1.0, 0.3, sn, 64 if sec_name == "Verse" else 80)
+        _add(3.0, 0.3, sn, 68 if sec_name == "Verse" else 84)
+        for bt in (0.0, 1.0, 2.0, 3.0) if sec_name == "Verse" else (0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5):
+            _add(bt, 0.2, 42, 48 if sec_name == "Verse" else 60)
+    elif style == "trap_808":
+        for bt in (0.0, 0.75, 2.5, 3.25):
+            _add(bt, 0.4, 36, 98)
+        _add(2.0, 0.4, 38, 102)
+        for h_i in range(8):
+            _add(h_i * 0.5, 0.18, 42, 68)
+        if rep_count % 2 == 1:
+            for r_i in range(4):
+                _add(3.25 + r_i * 0.18, 0.15, 42, 74)
+    elif style == "edm_club":
+        for bt in (0.0, 1.0, 2.0, 3.0):
+            _add(bt, 0.4, 36, 108 if sec_name == "Chorus" else 92)
+            _add(bt + 0.5, 0.3, 46 if sec_name == "Chorus" else 42, 76)
+        if sec_name in ("PreChorus", "Chorus"):
+            _add(1.0, 0.3, 39, 96)
+            _add(3.0, 0.3, 39, 96)
+        if sec_name == "PreChorus" and is_turn:
+            for r_i in range(4):
+                _add(2.0 + r_i * 0.5, 0.25, 38, 84 + r_i * 8)
+    elif style == "orchestral":
+        _add(0.0, 1.0, 41, 96 if sec_name == "Chorus" else 74)
+        _add(2.0, 1.0, 43, 86 if sec_name == "Chorus" else 68)
+        if sec_name == "Chorus" and rep_count % 2 == 0:
+            _add(0.0, 1.5, 49, 92)
+    else:
+        if sec_name == "Chorus" and rep_count == 0:
+            _add(0.0, 0.8, 49, 102)
+        k_pats = ([0.0, 0.75, 1.5, 2.0, 2.5], [0.0, 1.5, 2.0, 3.5]) if sec_name == "Chorus" else ([0.0, 1.5, 2.0], [0.0, 1.75, 2.0])
+        for kt in k_pats[rep_count % 2]:
+            _add(kt, 0.4, 36, 98 if sec_name == "Chorus" else 82)
+        _add(1.0, 0.3, 38, 96 if sec_name == "Chorus" else 80)
+        _add(3.0, 0.3, 38, 100 if sec_name == "Chorus" else 84)
+        hat_n = 46 if sec_name == "Chorus" else 42
+        for h_i in range(8):
+            _add(h_i * 0.5, 0.2, hat_n, 72 if h_i % 2 == 0 else 56)
+        if is_turn and sec_name in ("PreChorus", "Chorus"):
+            for f_i, dp in enumerate((38, 45, 43, 38)):
+                _add(3.0 + f_i * 0.25, 0.22, dp, 84 + f_i * 7)
+    return evs
 
 
 def tokens_to_arrangement(
@@ -326,6 +473,8 @@ def tokens_to_arrangement(
     root_pc: int,
     bpm: float,
     target_duration_sec: float,
+    drum_style: str = "auto",
+    melody_character: str = "balanced",
 ) -> MultiTrackArrangement:
     raw_bars: list[tuple[str, str, list[NoteEvent]]] = []
     cur_sec = "Verse"
@@ -423,13 +572,14 @@ def tokens_to_arrangement(
     intro_pool = [b for b in raw_bars if b[0] == "Intro"] or raw_bars[:1]
     outro_pool = [b for b in raw_bars if b[0] == "Outro"] or raw_bars[-1:]
 
-    prog4 = _FOUR_BAR_PROGS.get(genre, ["i", "VI", "III", "VII"])
+    sec_progs = _SECTION_EIGHT_BAR_PROGS.get(genre, _SECTION_EIGHT_BAR_PROGS["pop"])
 
     def _tile(pool: list[tuple[str, str, list[NoteEvent]]], count: int, sec_label: str) -> list[tuple[str, str, list[NoteEvent]]]:
+        prog_seq = sec_progs.get(sec_label if sec_label in sec_progs else "Verse", ["i", "VI", "III", "VII"])
         out_b = []
         for idx in range(count):
             _, _, evs = pool[idx % len(pool)]
-            ch = prog4[idx % len(prog4)]
+            ch = prog_seq[idx % len(prog_seq)]
             filtered_evs = [e for e in evs if not (sec_label in ("Intro", "Outro") and e.track == "vocal")]
             out_b.append((sec_label, ch, filtered_evs))
         return out_b
@@ -456,22 +606,6 @@ def tokens_to_arrangement(
         arranged_bars.extend(_tile(chorus_pool, n_chorus, "Chorus"))
         arranged_bars.extend(_tile(outro_pool, n_outro, "Outro"))
         arranged_bars = arranged_bars[:bars_needed]
-
-    # Inject energetic drum pickup + crash on Intro bar 0 so 0..2s sounds punchy immediately!
-    if arranged_bars and arranged_bars[0][0] == "Intro":
-        sec_i, ch_i, evs_i = arranged_bars[0]
-        if sum(1 for e in evs_i if e.track == "drums") < 3:
-            evs_i = list(evs_i) + [
-                NoteEvent("drums", 0.0, 0.5, 49, 108, "Intro"),
-                NoteEvent("drums", 0.0, 0.5, 36, 108, "Intro"),
-                NoteEvent("drums", 1.5, 0.5, 36, 98, "Intro"),
-                NoteEvent("drums", 2.0, 0.5, 36, 102, "Intro"),
-                NoteEvent("drums", 3.0, 0.25, 38, 92, "Intro"),
-                NoteEvent("drums", 3.25, 0.25, 45, 96, "Intro"),
-                NoteEvent("drums", 3.5, 0.25, 43, 102, "Intro"),
-                NoteEvent("drums", 3.75, 0.25, 38, 112, "Intro"),
-            ]
-            arranged_bars[0] = (sec_i, ch_i, evs_i)
 
     all_events: list[NoteEvent] = []
     chords_per_bar: list[str] = []
@@ -566,21 +700,41 @@ def tokens_to_arrangement(
                     NoteEvent("chords", b_idx * 4.0 + st_c, chord_dur, p_c, 92 if sec_name == "Chorus" else 74, sec_name)
                 )
 
-        # Preserve drums, lead2, lead1 (call-and-response only in Verse/PreChorus), and re-harmonized vocal
+        # Render genre-matched drum groove directly from spec drum_style
+        all_events.extend(_build_genre_bar_drums(drum_style, genre, sec_name, b_idx, rep_count))
+
+        # Keep lead1 ACTIVE across ALL sections & evolve it across a 4-bar developmental arc (zero repetitive looping!)
+        if not any(e.track == "lead1" for e in evs):
+            synth_l1 = [
+                NoteEvent("lead1", p_b, 0.5, 64 + (k % 3) * 2, 86 if sec_name == "Chorus" else 74, sec_name)
+                for k, p_b in enumerate((0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5))
+            ]
+            evs = list(evs) + synth_l1
+        if not any(e.track == "lead2" for e in evs) and sec_name != "Intro":
+            evs = list(evs) + [
+                NoteEvent("lead2", 0.0, 2.0, 55, 72, sec_name),
+                NoteEvent("lead2", 2.0, 2.0, 57, 74, sec_name),
+            ]
+
         for ev in sorted(evs, key=lambda e: e.start_beat):
-            if ev.track in ("bass", "chords"):
+            if ev.track in ("bass", "chords", "drums"):
                 continue
             pitch = ev.midi_pitch
+            dur_b = ev.duration_beats
+            vel_b = ev.velocity
             if ev.track == "lead2":
-                pitch = _snap_to_pcs(pitch, chord_pcs, 48, 64)
+                step_l2 = (1 if phrase_step == 1 else (2 if phrase_step == 2 else (-1 if phrase_step == 3 else 0)))
+                pitch = _shift_in_scale(_snap_to_pcs(pitch, chord_pcs, 48, 65), step_l2, 48, 65)
             elif ev.track == "lead1":
-                if sec_name in ("Verse", "PreChorus") and not (rep_count % 2 == 1 and ev.start_beat >= 2.5):
-                    continue
+                deg_seq = [0, 2, -1, 1][phrase_step]
+                leap_b = 2 if (melody_character in ("energetic_leap", "bouncy_pop") and sec_name == "Chorus") else 0
                 is_strong = abs(ev.start_beat - round(ev.start_beat)) < 0.08
                 if is_strong:
-                    pitch = _snap_to_pcs(pitch, chord_pcs, 58, 75)
+                    base_strong = _snap_to_pcs(pitch + leap_b, chord_pcs, 56, 77)
+                    pitch = _shift_in_scale(base_strong, 1 if phrase_step == 2 else 0, 56, 77)
                 else:
-                    pitch = _shift_in_scale(pitch, 1 if phrase_step == 1 else (2 if phrase_step == 2 else 0), 58, 75)
+                    pitch = _shift_in_scale(pitch + leap_b, deg_seq, 56, 77)
+                vel_b = max(62, min(110, vel_b + (8 if sec_name == "Chorus" else -4)))
             elif ev.track == "vocal":
                 lo_b, hi_b = (59, 68) if sec_name == "Verse" else ((61, 70) if sec_name == "PreChorus" else (63, 72))
                 if phrase_step == 1 and ev.start_beat >= 1.5:
@@ -613,25 +767,12 @@ def tokens_to_arrangement(
                 NoteEvent(
                     track=ev.track,
                     start_beat=b_idx * 4.0 + ev.start_beat,
-                    duration_beats=ev.duration_beats,
+                    duration_beats=dur_b,
                     midi_pitch=pitch,
-                    velocity=ev.velocity,
+                    velocity=vel_b,
                     section=sec_name,
                 )
             )
-        # Add 4th-bar drummer snare/tom fill into next phrase
-        if (b_idx % 4 == 3) and sec_name in ("Verse", "PreChorus", "Chorus"):
-            for f_i, drum_p in enumerate((38, 45, 43, 38)):
-                all_events.append(
-                    NoteEvent(
-                        track="drums",
-                        start_beat=b_idx * 4.0 + 3.0 + f_i * 0.25,
-                        duration_beats=0.25,
-                        midi_pitch=drum_p,
-                        velocity=85 + f_i * 8,
-                        section=sec_name,
-                    )
-                )
     if prev_sec is not None:
         section_bars.append((prev_sec, sec_start, len(arranged_bars)))
 
@@ -679,23 +820,52 @@ def compose_arrangement(
     seed: int | None = None,
 ) -> MultiTrackArrangement:
     genre, scale = _infer_genre_and_scale(spec)
-    cache_key = (id(composer), genre, scale, round(spec.bpm, 2), round(spec.duration_sec, 2), seed)
+    tok_scale = scale if scale in ("minor", "major", "pentatonic_minor", "dorian", "harmonic_minor") else ("major" if "major" in scale else "minor")
+    cache_key = (
+        id(composer),
+        genre,
+        scale,
+        spec.target_root_pc,
+        spec.register_bias,
+        spec.drum_style,
+        spec.melody_character,
+        round(spec.bpm, 2),
+        round(spec.duration_sec, 2),
+        seed,
+    )
     if seed is not None and cache_key in _ARR_CACHE:
         return _clone_arrangement(_ARR_CACHE[cache_key])
 
     rng = random.Random(seed)
-    root_pc = rng.choice([0, 2, 4, 5, 7, 9, 11])
+    if spec.target_root_pc is not None:
+        root_pc = int(spec.target_root_pc) % 12
+    elif spec.register_bias == "high":
+        root_pc = rng.choice([4, 5, 7, 9])
+    elif spec.register_bias == "low":
+        root_pc = rng.choice([0, 2, 10, 11])
+    else:
+        root_pc = rng.choice([0, 2, 4, 5, 7, 9, 11])
+
     toks = composer.generate_tokens(
         genre=genre,
-        scale=scale,
+        scale=tok_scale,
         root_pc=root_pc,
         bpm=spec.bpm,
-        max_new_tokens=720,
-        temperature=0.82,
+        max_new_tokens=420,
+        temperature=0.88,
         top_p=0.92,
         seed=seed,
     )
-    arr = tokens_to_arrangement(toks, genre, scale, root_pc, spec.bpm, spec.duration_sec)
+    arr = tokens_to_arrangement(
+        toks,
+        genre,
+        scale,
+        root_pc,
+        spec.bpm,
+        spec.duration_sec,
+        drum_style=spec.drum_style,
+        melody_character=spec.melody_character,
+    )
     if seed is not None:
         if len(_ARR_CACHE) >= 32:
             _ARR_CACHE.pop(next(iter(_ARR_CACHE)))

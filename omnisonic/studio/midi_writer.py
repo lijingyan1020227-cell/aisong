@@ -14,11 +14,16 @@ INSTRUMENT_TO_GM: dict[str, int] = {
     "overdriven_guitar": 29,      # Overdriven Guitar
     "clean_electric_guitar": 27,  # Electric Guitar (clean)
     "acoustic_guitar": 25,        # Acoustic Guitar (steel)
+    "ukulele": 24,                # Acoustic Guitar (nylon/ukulele)
+    "banjo": 105,                 # Banjo
+    "mandolin": 25,
+    "bouzouki": 25,
     "bass_guitar": 34,            # Electric Bass (pick)
     "slap_bass": 36,
     "synth_bass_808": 38,
     "reese_bass": 39,
     "sub_bass": 38,
+    "acid_303": 38,
     "piano": 0,                   # Acoustic Grand Piano
     "grand_piano": 0,
     "electric_piano_rhodes": 4,
@@ -28,6 +33,8 @@ INSTRUMENT_TO_GM: dict[str, int] = {
     "harpsichord": 6,
     "accordion": 21,
     "harp": 46,
+    "modular_drone": 89,
+    "ambient_texture": 88,
     "violin": 40,
     "solo_violin": 40,
     "viola": 41,
@@ -77,6 +84,11 @@ INSTRUMENT_TO_GM: dict[str, int] = {
     "oud": 105,
     "taiko": 116,                 # Taiko Drum
     "timpani": 47,
+    "gong": 112,
+    "conga_bongo": 117,
+    "tabla": 116,
+    "tambourine": 115,
+    "shaker": 115,
     "marimba": 12,
     "vibraphone": 11,
     "xylophone": 13,
